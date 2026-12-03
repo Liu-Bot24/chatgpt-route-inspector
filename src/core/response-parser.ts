@@ -1,3 +1,4 @@
+import { asRecord, nonEmptyString as stringValue } from './value';
 import { EMPTY_ROUTE_FIELDS, type RouteFields } from './types';
 import { SseDecoder, type DecodedSseEvent } from './sse-decoder';
 import { parseUsageQuota } from './usage-quota';
@@ -6,16 +7,6 @@ import { researchFromMetadata } from './research';
 import { sameTaskTurn, taskIdentity, type TaskIdentity } from './task-identity';
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
 
 function identifier(value: unknown): string | null {
   return stringValue(value) ?? stringValue(asRecord(value)?.id);

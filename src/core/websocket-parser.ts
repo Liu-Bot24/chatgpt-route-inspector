@@ -1,14 +1,12 @@
+import { asRecord, correlationId as boundedId } from './value';
 import { ResponseStreamParser } from './response-parser';
 import { EMPTY_ROUTE_FIELDS, type RouteFields } from './types';
 import { streamTaskIdentities, type TaskIdentity } from './task-identity';
-
-type UnknownRecord = Record<string, unknown>;
 
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_ENCODED_ITEM_BYTES = 1024 * 1024;
 const MAX_ENVELOPES = 16;
 const MAX_CORRELATION_IDS = 8;
-const MAX_ID_LENGTH = 512;
 
 export interface WebSocketRouteEvidence {
   topicId: string | null;
@@ -28,18 +26,6 @@ interface CorrelationAccumulator {
   parentIds: string[];
   terminal: boolean;
   visited: number;
-}
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
-
-function boundedId(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH
-    ? value
-    : null;
 }
 
 function pushUnique(values: string[], value: string | null): void {

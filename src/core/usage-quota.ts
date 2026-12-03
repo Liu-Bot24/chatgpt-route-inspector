@@ -1,8 +1,5 @@
+import { asRecord as record } from './value';
 import { EMPTY_QUOTA_FIELDS, type UsageQuotaFields } from './types';
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
 
 function remaining(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;

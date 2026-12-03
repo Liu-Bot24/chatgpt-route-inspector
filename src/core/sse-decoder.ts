@@ -1,3 +1,4 @@
+import { asRecord as record } from './value';
 import { projectLimitsProgress } from './usage-quota';
 import { projectResearchWidgetState } from './research';
 
@@ -17,11 +18,6 @@ const KEYS = new Set([
   'is_search', 'did_prompt_contain_image', 'fast_convo', 'limits_progress', 'feature_name', 'remaining', 'reset_after'
 ]);
 const OPERATIONS = new Set(['add', 'replace', 'append', 'remove', 'truncate', 'patch']);
-
-function record(value: unknown): RecordValue | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as RecordValue : null;
-}
 
 // Keep only evidence and message identity. Never retain answer text, attachments or tokens.
 function project(value: unknown, depth = 0, budget = { nodes: 0 }): unknown {

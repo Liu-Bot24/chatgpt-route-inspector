@@ -1,14 +1,9 @@
+import { asRecord } from './value';
 import { normalizeObservation } from './observation';
 import { createTurn } from './turns';
 import type { CaptureMode, CaptureSource, RouteTurn } from './types';
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
 
 function sourcesFrom(record: UnknownRecord): CaptureSource[] {
   const allowed = new Set<CaptureSource>(['page_fetch', 'page_websocket', 'conversation_record', 'assistant_dom']);

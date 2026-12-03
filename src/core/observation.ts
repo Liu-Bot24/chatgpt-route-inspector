@@ -1,15 +1,10 @@
+import { asRecord } from './value';
 import { EMPTY_ROUTE_FIELDS, type CaptureMode, type CapturePhase, type CaptureSource, type RouteFields, type RouteObservation } from './types';
 import { redactConversationPathname } from './chatgpt-path';
 import { normalizeUsageQuota } from './usage-quota';
 import { normalizeTaskKind } from './task-kind';
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
 
 function boundedString(value: unknown, maxLength = 512): string | null {
   return typeof value === 'string' && value.length > 0 ? value.slice(0, maxLength) : null;

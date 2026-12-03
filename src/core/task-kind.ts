@@ -1,11 +1,8 @@
+import { asRecord as record } from './value';
 export type TaskKind = 'image_generation' | 'deep_research';
 
 export function normalizeTaskKind(value: unknown): TaskKind | null {
   return value === 'image_generation' || value === 'deep_research' ? value : null;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
 function imageTool(value: unknown): boolean {

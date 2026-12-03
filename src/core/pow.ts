@@ -1,15 +1,10 @@
+import { asRecord } from './value';
 import type { PowObservation, PowReading } from './types';
 
 const MAX_POW_HEX_LENGTH = 256;
 const MAX_POW_READINGS = 32;
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
 
 export interface ParsedPowDifficulty {
   rawHex: string;

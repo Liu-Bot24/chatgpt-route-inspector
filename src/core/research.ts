@@ -1,14 +1,7 @@
+import { asRecord as record, correlationId as identifier } from './value';
 import { EMPTY_ROUTE_FIELDS, type RouteFields } from './types';
 import { assessRoute } from './assessment';
 import { taskFromMetadata } from './task-kind';
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-function identifier(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : null;
-}
 
 function projectedReport(value: unknown): Record<string, unknown> | undefined {
   const message = record(value);
