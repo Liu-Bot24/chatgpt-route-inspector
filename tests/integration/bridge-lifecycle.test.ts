@@ -282,3 +282,137 @@ it('answers the popup bridge ping so an injected page is not reported as needing
   expect(capture.message({ type: 'route:bridge-ping' })).toHaveBeenCalledWith({ ok: true });
   expect(capture.message({ type: 'route:unknown' })).not.toHaveBeenCalled();
 });
+
+// Seeded historical inputs vary independently of the fake browser's scheduling.
+const historicalCases = (() => {
+  let seed = 0x5eeda17;
+  return Array.from({ length: 8 }, (_, i) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return { i, n: seed, id: 'sample-' + seed.toString(36) };
+  });
+})();
+
+// M28 75b1756
+it.each(historicalCases)('M28 a detached enabled overlay is reattached across $n host removals', async ({ n }) => {
+  const capture = await bridge();
+  capture.update({ overlayEnabled: true });
+  const append = vi.mocked(document.documentElement.append);
+  const previous = append.mock.calls.length;
+  const removals = 1 + n % 9;
+  for (let i = 0; i < removals; i++) {
+    capture.host.isConnected = false;
+    capture.mutate();
+    capture.host.isConnected = true;
+  }
+  expect(append).toHaveBeenCalledTimes(previous + removals);
+});
+
+// M29 275d8d1
+it.each(historicalCases)('M29 startup buffering respects the 128-event bound for burst $n', async ({ n, i }) => {
+  const capture = await bridge('throw');
+  const burst = i % 2 ? n % 127 + 1 : 128 + n % 128;
+  for (let j = 0; j < burst; j++) capture.observe();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(capture.records()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(capture.records()).toHaveLength(Math.min(burst, 128));
+});
+
+// M30 275d8d1
+it.each(historicalCases)('M30 no paused observation from burst $n can replay across resume', async ({ n }) => {
+  const capture = await bridge('throw', false);
+  capture.update({ autoCaptureEnabled: false });
+  for (let i = 0; i < 1 + n % 31; i++) capture.observe();
+  capture.update({ autoCaptureEnabled: true });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(capture.records()).toHaveLength(0);
+  capture.observe();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(capture.records()).toHaveLength(1);
+});
+
+// M31 62dacec
+it.each(historicalCases)('M31 live bridge answers each supported probe and ignores unrelated probe $id', async ({ id, n }) => {
+  const capture = await bridge();
+  for (let i = 0; i < 1 + n % 11; i++) {
+    expect(capture.message({ type: 'route:bridge-ping', nonce: id + i })).toHaveBeenCalledWith({ ok: true });
+    expect(capture.message({ type: 'route:' + id })).not.toHaveBeenCalled();
+  }
+});
+
+// M41 6bca957
+it.each(historicalCases)('M41 restored visits never restamp retained DOM nodes across $n documents', async ({ id, n }) => {
+  const capture = await bridge();
+  capture.receive(capture.context); await vi.advanceTimersByTimeAsync(1300);
+  for (let j = 0; j < 1 + n % 5; j++) {
+    capture.receive({ ...capture.context, id: id + j, documentId: 'doc-' + id + j, documentStartedAt: 2 + j, visitStartedAt: 2 + j });
+    await vi.advanceTimersByTimeAsync(1300);
+  }
+  expect(capture.records()).toHaveLength(1);
+});
+
+// M42 6bca957
+it.each(historicalCases)('M42 a failed context sync retries without another page revision $id', async ({ id, i }) => {
+  const capture = await bridge();
+  if (i % 2) capture.send.mockRejectedValueOnce(new Error(id));
+  else capture.send.mockResolvedValueOnce({ ok: false, state: undefined as never, tabId: 1 });
+  const next = { ...capture.context, id };
+  capture.receive(next); await vi.advanceTimersByTimeAsync(6000);
+  expect(capture.contexts().length).toBeGreaterThanOrEqual(2);
+  expect(capture.contexts().at(-1)?.[0]).toEqual({ type: 'route:context', context: next });
+});
+
+// M43 425e709
+it.each(historicalCases)('M43 paused DOM mutations on $id never replay after resuming', async ({ id, n }) => {
+  const capture = await bridge();
+  capture.receive(capture.context);
+  capture.update({ autoCaptureEnabled: false });
+  Object.assign(location, { pathname: '/c/' + id });
+  capture.receive({ ...capture.context, id, pageUrl: location.origin + '/c/' + id, revision: 1 });
+  for (let j = 0; j < 1 + n % 6; j++) capture.nodes.push({ isConnected: true, getAttribute: (key: string) =>
+    ({ 'data-message-id': id + j, 'data-message-model-slug': 'm-' + j })[key] ?? null });
+  capture.mutate(); capture.update({ autoCaptureEnabled: true });
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(capture.records()).toHaveLength(0);
+});
+
+// M44 425e709
+it.each(historicalCases)('M44 startup refusal, missing tab or runtime error can recover the overlay $n', async ({ n, i }) => {
+  const failures = ['throw', 'reject', 'missing-tab'] as const;
+  const capture = await bridge(failures[i % 3]);
+  capture.receive(capture.context); capture.showLive();
+  await vi.advanceTimersByTimeAsync(6000 + n % 5000);
+  expect(capture.root.innerHTML).toContain('recovered-route');
+  expect(capture.send.mock.calls.filter(([r]) => r.type === 'route:get-state')).toHaveLength(2);
+});
+
+// M55 275d8d1
+it.each(historicalCases)('M55 conflicting explicit model evidence $id still suppresses DOM fallback', async ({ id }) => {
+  const capture = await bridge();
+  capture.receive(capture.context);
+  const turn = createTurn({ captureId: id, captureContextId: capture.context.id, source: 'conversation_record',
+    captureMode: 'reload', phase: 'completed', tabId: 1, conversationId: 'a', observedAt: new Date().toISOString(),
+    serverModelSlug: id, resolvedModelSlug: id + '-other' });
+  capture.message({ type: 'route:state-changed', state: { revision: 3, settings: { ...DEFAULT_SETTINGS, overlayEnabled: false },
+    turns: [turn], powReadings: [], parserHealth: { lastSuccessAt: null, lastFailureAt: null, consecutiveFailures: 0 } } });
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(capture.records()).toHaveLength(0);
+});
+
+// M56 425e709
+it.each(historicalCases)('M56 an older clear cannot suppress DOM born in a newer visit $id', async ({ id, n }) => {
+  const capture = await bridge();
+  const time = 10000 + n;
+  vi.setSystemTime(time);
+  capture.receive(capture.context);
+  Object.assign(location, { pathname: '/c/' + id });
+  vi.setSystemTime(time + 2000);
+  capture.nodes.push({ isConnected: true, getAttribute: (key: string) =>
+    ({ 'data-message-id': 'msg-' + id, 'data-message-model-slug': id })[key] ?? null });
+  capture.receive({ ...capture.context, id, pageUrl: location.origin + '/c/' + id, visitStartedAt: time + 2000, revision: 1 });
+  vi.setSystemTime(time + 3000);
+  capture.update({}, new Date(time + 1 + n % 1998).toISOString());
+  await vi.advanceTimersByTimeAsync(1300);
+  expect(capture.records()).toHaveLength(1);
+  expect(capture.records().at(-1)?.[0]).toMatchObject({ observation: { conversationId: id, domModelSlug: id } });
+});

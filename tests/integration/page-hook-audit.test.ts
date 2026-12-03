@@ -1013,3 +1013,344 @@ it('does not clone or parse fetch responses while capture is paused', async () =
   expect(capture.observations).toEqual([]);
   expect(capture.nativeFetch).toHaveBeenCalledOnce();
 });
+
+// Seeded historical inputs vary independently of the fake browser's scheduling.
+const historicalCases = (() => {
+  let seed = 0x5eeda17;
+  return Array.from({ length: 8 }, (_, i) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return { i, n: seed, id: 'sample-' + seed.toString(36) };
+  });
+})();
+
+// M18 4e2d010
+it.each(historicalCases)('M18 HTTP status $n preserves the page response and reports that exact failure', async ({ id, n }) => {
+  const status = 400 + n % 200;
+  const response = new Response(id, { status, headers: { 'content-type': 'text/html' } });
+  const capture = await hook(response);
+  expect(await capture.request()).toBe(response);
+  expect(await response.text()).toBe(id);
+  await settle();
+  expect(capture.observations.at(-1)?.errorCode).toBe('http_' + status);
+});
+
+// M19 4e2d010
+it.each(historicalCases)('M19 a successful non-SSE media type $id is visible to the page and rejected by the hook', async ({ id }) => {
+  const response = new Response(id, { headers: { 'content-type': 'application/x-' + id } });
+  const capture = await hook(response);
+  expect(await (await capture.request()).text()).toBe(id);
+  await settle();
+  expect(capture.observations.at(-1)?.errorCode).toBe('unexpected_content_type');
+});
+
+// M20 4e2d010
+it.each(historicalCases)('M20 arbitrary handoff topics $id remain responding until terminal evidence', async ({ id }) => {
+  const capture = await hook(sse(event({ type: 'stream_handoff', topic_id: id })));
+  await capture.request();
+  await settle();
+  expect(capture.observations.at(-1)?.phase).toBe('responding');
+  expect(capture.observations.at(-1)?.completedAt).toBeUndefined();
+});
+
+// M21 8074ed8
+it.each(historicalCases)('M21 WebSocket metadata binds only to the announced topic $id', async ({ id, i }) => {
+  const capture = await hook(handoff(id, i % 2 ? 'topic' : 'topic_id'));
+  await capture.request();
+  await settle();
+  const socket = capture.socket();
+  socket.message(ws(id + '-other', event({ resolved_model_slug: 'wrong' })));
+  expect(capture.observations.some(o => o.source === 'page_websocket')).toBe(false);
+  socket.message(ws(id, event({ resolved_model_slug: 'model-' + id })));
+  await settle();
+  expect(capture.observations.at(-1)?.resolvedModelSlug).toBe('model-' + id);
+});
+
+// M22 6bca957
+it.each(historicalCases)('M22 an early read for $id is released only on the matching navigation', async ({ id }) => {
+  const capture = await hook(record('route-' + id));
+  await capture.fetch('/backend-api/conversation/' + id);
+  await settle();
+  expect(capture.observations).toHaveLength(0);
+  capture.navigate('/c/' + id);
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ captureMode: 'reload', conversationId: id, resolvedModelSlug: 'route-' + id });
+});
+
+// M23 6bca957
+it.each(historicalCases)('M23 a clear older than an in-flight read by $n ms preserves its result', async ({ id, n }) => {
+  let input!: ReadableStreamDefaultController<Uint8Array>;
+  const capture = await hook(new Response(new ReadableStream({ start(c) { input = c; } }), {
+    headers: { 'content-type': 'application/json' }
+  }));
+  await capture.fetch('/backend-api/conversation/original');
+  await settle();
+  capture.control({ clearedAt: new Date(Date.now() - n - 1000).toISOString() });
+  input.enqueue(new TextEncoder().encode(JSON.stringify({ resolved_model_slug: id })));
+  input.close();
+  await settle();
+  expect(capture.observations.at(-1)?.resolvedModelSlug).toBe(id);
+});
+
+// M24 425e709
+it.each(historicalCases)('M24 a quota-only record with count $n leaves the route slot open', async ({ id, n }) => {
+  const capture = await hook(new Response(JSON.stringify({ limits_progress: [{ feature_name: 'image_gen', remaining: n }] }),
+    { headers: { 'content-type': 'application/json' } }));
+  await capture.fetch('/backend-api/conversation/original');
+  await settle();
+  expect(capture.observations).toHaveLength(0);
+  capture.nativeFetch.mockResolvedValueOnce(record(id));
+  await capture.fetch('/backend-api/conversation/original');
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ resolvedModelSlug: id, imageGenRemaining: n });
+});
+
+// M25 425e709
+it.each(historicalCases)('M25 a bad envelope cannot discard prior metadata from the same socket batch $id', async ({ id }) => {
+  const capture = await hook(handoff(id), '/');
+  await capture.request(undefined, { model: 'm', conversation_id: null, messages: [{ id: 'input-' + id }] });
+  await settle();
+  capture.navigate('/c/' + id);
+  const frame = [...JSON.parse(ws(id, event({ conversation_id: id, resolved_model_slug: 'm-' + id }))),
+    ...JSON.parse(ws(id, 'event: delta_encoding\ndata: "unsupported"\n\n'))];
+  capture.socket().message(JSON.stringify(frame));
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ conversationId: id, resolvedModelSlug: 'm-' + id, errorCode: 'stream_decode_failed' });
+});
+
+// M26 6bca957
+it.each(historicalCases)('M26 a still-pending invalid clone cannot exclude or overwrite a valid retry $id', async ({ id }) => {
+  let first!: ReadableStreamDefaultController<Uint8Array>;
+  const invalid = new Response('{' + id, { headers: { 'content-type': 'application/json' } });
+  vi.spyOn(invalid, 'clone').mockReturnValue(new Response(new ReadableStream({ start(c) { first = c; } })));
+  const capture = await hook(invalid);
+  await expect((await capture.fetch('/backend-api/conversation/original')).json()).rejects.toThrow();
+  capture.nativeFetch.mockResolvedValueOnce(record(id));
+  await capture.fetch('/backend-api/conversation/original');
+  await settle();
+  const accepted = capture.observations.some(o => o.resolvedModelSlug === id);
+  first.enqueue(new TextEncoder().encode('{' + id));
+  first.close();
+  await settle();
+  expect(accepted).toBe(true);
+  expect(capture.observations.at(-1)?.resolvedModelSlug).toBe(id);
+});
+
+// M27 425e709
+it.each(historicalCases)('M27 creation readbacks wait for matching or contradicting server identity $id', async ({ id, i }) => {
+  const capture = await hook(handoff('topic-' + id), '/');
+  await capture.request(undefined, { model: 'm', conversation_id: null, messages: [{ id: 'input-' + id }] });
+  await settle();
+  capture.navigate('/c/' + id);
+  capture.nativeFetch.mockResolvedValueOnce(record(id));
+  await capture.fetch('/backend-api/conversation/' + id);
+  await settle();
+  expect(capture.observations.filter(o => o.captureMode === 'reload')).toHaveLength(0);
+  capture.socket().message(ws('topic-' + id, event({ conversation_id: i % 2 ? id : id + '-other' })));
+  await settle();
+  expect(capture.observations.filter(o => o.captureMode === 'reload')).toHaveLength(i % 2 ? 0 : 1);
+});
+
+// M35 dd5ea33
+it.each(historicalCases)('M35 a matched socket message links its late image sibling by parent or turn $id', async ({ id, i }) => {
+  const capture = await hook(handoff(id), '/c/conv');
+  await capture.request(); await settle();
+  const first = capture.observations[0]!.captureId;
+  const socket = capture.socket();
+  socket.message(ws(id, event({ conversation_id: 'conv', message: { id: 'assistant-' + id, author: { role: 'assistant' },
+    metadata: { parent_id: 'input', resolved_model_slug: id, working_turn_id: 'turn-' + id } } }) + 'data: [DONE]\n\n'));
+  await settle();
+  socket.message(imageUpdate(i % 2 ? 'assistant-' + id : 'missing', 'conv', i % 2 ? '' : 'turn-' + id));
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ captureId: first, taskKind: 'image_generation' });
+});
+
+// M36 dd5ea33
+it.each(historicalCases)('M36 async planner and widget messages keep both fields for either order $id', async ({ id, i }) => {
+  const capture = await hook(sse('data: [DONE]\n\n'), '/c/conv');
+  await capture.fetch('/backend-api/f/conversation', { method: 'POST', body: JSON.stringify({
+    model: 'm', conversation_id: 'conv', messages: [{ id: 'input', metadata: { system_hints: ['plugin:connector_openai_deep_research'] } }]
+  }) });
+  await settle();
+  const planner = { id, author: { role: 'assistant' }, metadata: { parent_id: 'input', resolved_model_slug: 'model-' + id } };
+  const widget = { id: 'tool-' + id, author: { role: 'tool' }, metadata: { parent_id: id,
+    chatgpt_sdk: { resource_name: 'Deep Research App_start', widget_session_id: 'widget-' + id } } };
+  capture.socket().message(JSON.stringify({ type: 'conversation-update', payload: { conversation_id: 'conv', update_type: 'add-messages',
+    update_content: { messages: i % 2 ? [widget, planner] : [planner, widget] } } }));
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ taskKind: 'deep_research', resolvedModelSlug: 'model-' + id, researchWidgetId: 'widget-' + id });
+});
+
+// M37 8074ed8
+it.each(historicalCases)('M37 an open HTTP stream still correlates a handoff after $n ms', async ({ id, n }) => {
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const capture = await hook(new Response(new ReadableStream({ start(c) { stream = c; } }),
+    { headers: { 'content-type': 'text/event-stream' } }));
+  await capture.request();
+  await settle();
+  clock.mockReturnValue(start + 610000 + n % 3600000);
+  capture.prune();
+  stream.enqueue(new TextEncoder().encode(event({ type: 'subscribe_ws_topic', topic_id: id })));
+  stream.close();
+  await settle();
+  capture.socket().message(ws(id, event({ resolved_model_slug: 'model-' + id })));
+  await settle();
+  expect(capture.observations.at(-1)?.resolvedModelSlug).toBe('model-' + id);
+});
+
+// M38 8074ed8
+it.each(historicalCases)('M38 a newly learned conversation ID $id binds metadata-only socket frames', async ({ id }) => {
+  const capture = await hook(sse(event({ conversation_id: id }) + event({ type: 'stream_handoff' })));
+  await capture.request(undefined, { model: 'm', conversation_id: null, messages: [{ id: 'input-' + id }] });
+  await settle();
+  capture.socket().message(ws('topic', event({ conversation_id: id, resolved_model_slug: id })));
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ source: 'page_websocket', conversationId: id, resolvedModelSlug: id });
+});
+
+// M39 9ef8f51
+it.each(historicalCases)('M39 the selected view cannot suppress live or reload acquisition for $id', async ({ id, i }) => {
+  const capture = await hook(i % 2 ? record(id) : sse(event({ resolved_model_slug: id }) + 'data: [DONE]\n\n'));
+  capture.control({ captureMode: i % 2 ? 'live' : 'reload' });
+  if (i % 2) await capture.fetch('/backend-api/conversation/original'); else await capture.request();
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ resolvedModelSlug: id, captureMode: i % 2 ? 'reload' : 'live' });
+});
+
+// M40 6bca957
+it.each(historicalCases)('M40 an in-flight early read belongs to its first matching visit across returns $id', async ({ id, n }) => {
+  const capture = await hook(record(id));
+  let resolve!: (r: Response) => void;
+  capture.nativeFetch.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+  const early = capture.fetch('/backend-api/conversation/' + id);
+  capture.navigate('/c/' + id);
+  const visit = capture.contexts.at(-1)?.id;
+  for (let i = 0; i < 1 + n % 4; i++) { capture.navigate('/c/other-' + i); capture.navigate('/c/' + id); }
+  resolve(record(id)); await early; await settle();
+  expect(capture.observations).toHaveLength(1);
+  expect(capture.observations[0]?.captureContextId).toBe(visit);
+});
+
+// M50 4e2d010
+it.each(historicalCases)('M50 an oversized declared record $n cancels only the inspection reader', async ({ id, n }) => {
+  const cancel = vi.fn();
+  const size = 8 * 1024 * 1024 + 1 + n % 4000000;
+  const branch = new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'application/json', 'content-length': String(size) } });
+  const response = record(id);
+  vi.spyOn(response, 'clone').mockReturnValue(branch);
+  const capture = await hook(response);
+  const native = await capture.fetch('/backend-api/conversation/original');
+  await settle();
+  expect(capture.observations.at(-1)?.errorCode).toBe('record_too_large');
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(await native.json()).toEqual({ resolved_model_slug: id });
+});
+
+// M51 4e2d010
+it.each(historicalCases)('M51 a paused hook never clones native responses across a burst $n', async ({ id, n }) => {
+  const response = sse(event({ resolved_model_slug: id }));
+  const clone = vi.spyOn(response, 'clone');
+  const capture = await hook(response);
+  capture.control({ autoCaptureEnabled: false });
+  const burst = 1 + n % 5;
+  for (let i = 0; i < burst; i++) expect(await capture.request()).toBe(response);
+  await settle();
+  expect(capture.nativeFetch).toHaveBeenCalledTimes(burst);
+  expect(clone).not.toHaveBeenCalled();
+  expect(capture.observations).toEqual([]);
+});
+
+// M52 6bca957
+it.each(historicalCases)('M52 a late native response cannot cross pause-resume or cache restoration $id', async ({ id, i }) => {
+  let resolve!: (r: Response) => void;
+  const capture = await hook(sse(event({ resolved_model_slug: id })));
+  capture.nativeFetch.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+  const pending = capture.request();
+  await settle();
+  if (i % 2 === 0) { capture.control({ autoCaptureEnabled: false }); capture.control({ revision: 2 }); }
+  else capture.restore();
+  const response = sse(event({ resolved_model_slug: id }));
+  resolve(response);
+  expect(await pending).toBe(response);
+  await settle();
+  expect(capture.observations.some(o => o.resolvedModelSlug === id)).toBe(false);
+});
+
+// M53 425e709
+it.each(historicalCases)('M53 a delayed clear older than creation $n cannot sever its promoted identity', async ({ id, n }) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const start = 10000 + n;
+  vi.setSystemTime(start);
+  const capture = await hook(handoff(id), '/');
+  vi.setSystemTime(start + 1000);
+  await capture.request(undefined, { model: 'm', conversation_id: null, messages: [{ id: 'input-' + id }] });
+  await settle();
+  const visit = capture.contexts.at(-1)!.id;
+  capture.navigate('/c/' + id);
+  capture.control({ clearedAt: new Date(start + n % 999).toISOString() });
+  capture.socket().message(ws(id, event({ conversation_id: id })));
+  await settle();
+  expect(capture.contexts.at(-1)?.id).toBe(visit);
+});
+
+// M54 4e2d010
+it.each(historicalCases)('M54 completed HTTP requests leave no ambiguous correlation for the next handoff $id', async ({ id, n }) => {
+  const capture = await hook(sse('data: [DONE]\n\n'));
+  for (let i = 0; i < 1 + n % 4; i++) {
+    capture.nativeFetch.mockResolvedValueOnce(sse('data: [DONE]\n\n'));
+    await capture.request(); await settle();
+  }
+  capture.nativeFetch.mockResolvedValueOnce(sse(event({ type: 'stream_handoff' })));
+  await capture.request(); await settle();
+  const last = capture.observations.at(-1)?.captureId;
+  capture.socket().message(ws(id, event({ conversation_id: 'conv', resolved_model_slug: id }) + 'data: [DONE]\n\n'));
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ source: 'page_websocket', captureId: last, resolvedModelSlug: id });
+});
+
+// M57 6bca957
+it.each(historicalCases)('M57 a failed creation cannot suppress the next unrelated conversation $id', async ({ id, n }) => {
+  const capture = await hook(new Response('failed', { status: 500 + n % 90 }), '/');
+  await capture.request(undefined, { model: 'm', conversation_id: null, messages: [{ id: 'new-' + id }] });
+  await settle(); capture.navigate('/c/' + id);
+  capture.nativeFetch.mockResolvedValueOnce(record(id));
+  await capture.fetch('/backend-api/conversation/' + id); await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ resolvedModelSlug: id, captureMode: 'reload' });
+});
+
+// M58 6bca957
+it.each(historicalCases)('M58 a fresh network read stays eligible after pause or clear on $id', async ({ id, i }) => {
+  const capture = await hook(record(id), '/c/' + id);
+  if (i % 2) { capture.control({ autoCaptureEnabled: false }); capture.control({ revision: 2 }); }
+  else capture.control({ clearedAt: new Date().toISOString() });
+  await settle();
+  expect(capture.contexts.at(-1)?.reloadEligible).toBe(false);
+  await capture.fetch('/backend-api/conversation/' + id); await settle();
+  expect(capture.observations.at(-1)?.resolvedModelSlug).toBe(id);
+});
+
+// M59 6bca957
+it.each(historicalCases)('M59 an identity-only frame promotes the original live capture $id', async ({ id }) => {
+  const capture = await hook(sse(event({ resolved_model_slug: 'route-' + id }) + event({ type: 'subscribe_ws_topic', topic_id: id })), '/');
+  await capture.request(undefined, { model: 'm', conversation_id: null, messages: [{ id: 'new-' + id }] });
+  await settle();
+  const first = capture.observations[0]!;
+  capture.navigate('/c/' + id);
+  capture.socket().message(ws(id, event({ conversation_id: id }) + 'data: [DONE]\n\n'));
+  await settle();
+  expect(capture.contexts.at(-1)?.id).toBe(first.captureContextId);
+  expect(capture.observations.at(-1)).toMatchObject({ captureId: first.captureId, conversationId: id });
+});
+
+// M67 8074ed8
+it.each(historicalCases)('M67 only POST to the bare conversation endpoint captures the route $id', async ({ id }) => {
+  const response = sse(event({ resolved_model_slug: id }) + 'data: [DONE]\n\n');
+  const capture = await hook(response);
+  const clone = vi.spyOn(response, 'clone');
+  await capture.fetch('/backend-api/conversation');
+  expect(clone).not.toHaveBeenCalled();
+  await capture.request('/backend-api/conversation');
+  await settle();
+  expect(capture.observations.at(-1)?.resolvedModelSlug).toBe(id);
+});
