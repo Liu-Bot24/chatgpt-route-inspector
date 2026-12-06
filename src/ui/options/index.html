@@ -6,6 +6,7 @@
   <section class="page-title"><div><h2 data-i18n="options.title">设置与隐私</h2></div></section>
   <article class="panel"><header class="panel-head"><h3 data-i18n="options.general">常规</h3></header><div class="panel-body">
     <div class="switch-row"><div class="switch-copy"><b data-i18n="options.auto">自动监听</b></div><input id="auto" class="switch" type="checkbox"></div>
+    <div class="toolbar" style="margin-top:16px"><button id="theme-toggle" class="button" type="button" disabled>切换到白天模式</button></div>
     <div class="form-grid" style="margin-top:16px"><div class="field"><label for="retention" data-i18n="options.retention">记录上限</label><input id="retention" type="number" min="10" max="500" step="10"></div><div class="field"><label for="ids" data-i18n="options.requestIds">导出请求 ID</label><select id="ids"><option value="false" data-i18n="options.redacted">默认脱敏</option><option value="true" data-i18n="options.fullIds">保留完整 ID</option></select></div></div>
     <div class="toolbar" style="margin-top:18px"><button id="save" class="button primary" data-i18n="options.save">保存设置</button><button id="clear" class="button danger" data-i18n="options.clear">清空本地记录</button></div>
   </div></article>

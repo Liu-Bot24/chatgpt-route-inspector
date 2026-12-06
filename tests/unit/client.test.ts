@@ -16,7 +16,8 @@ function stateWith(turns: RouteTurn[] = [], powReadings: PowReading[] = []): Ins
       includeRequestIdsInExport: false,
       autoCaptureEnabled: true,
       captureMode: 'live',
-      uiLanguage: 'zh'
+      uiLanguage: 'zh',
+      theme: 'dark'
     },
     parserHealth: { lastSuccessAt: null, lastFailureAt: null, consecutiveFailures: 0 }
   };

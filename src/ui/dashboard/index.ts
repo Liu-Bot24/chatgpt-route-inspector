@@ -17,6 +17,7 @@ import {
   verdictTone
 } from '../shared/client';
 import { applyStaticTranslations, bindLanguageSwitch, t, type TranslationKey } from '../shared/i18n';
+import { applyTheme, bindThemeToggle } from '../shared/theme';
 
 let state: InspectorState;
 let filter: RouteVerdict | 'all' = 'all';
@@ -128,6 +129,7 @@ function render(next: InspectorState): void {
   state = next;
   const language = state.settings.uiLanguage;
   applyStaticTranslations(language);
+  applyTheme(state.settings);
   const total = state.turns.length;
   const live = state.turns.filter((turn) => turn.captureMode === 'live').length;
   const reload = state.turns.filter((turn) => turn.captureMode === 'reload').length;
@@ -156,6 +158,7 @@ function render(next: InspectorState): void {
   document.querySelectorAll<HTMLElement>('[data-id]').forEach((row) => row.addEventListener('click', () => { selectedId = row.dataset.id ?? null; render(state); }));
 }
 
+bindThemeToggle(render);
 bindLanguageSwitch(async (uiLanguage) => {
   if (state?.settings.uiLanguage === uiLanguage) return;
   const response = await send({ type: 'route:update-settings', settings: { uiLanguage } });
