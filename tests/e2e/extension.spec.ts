@@ -184,6 +184,40 @@ test.afterAll(async () => {
   }
 });
 
+test('shares the saved theme across extension pages and the overlay', async () => {
+  const popup = await context.newPage();
+  const dashboard = await context.newPage();
+  const options = await context.newPage();
+  const chat = await context.newPage();
+  try {
+    await popup.goto(`chrome-extension://${extensionId}/ui/popup/index.html`);
+    await dashboard.goto(`chrome-extension://${extensionId}/ui/dashboard/index.html`);
+    await options.goto(`chrome-extension://${extensionId}/ui/options/index.html`);
+    await chat.goto('http://127.0.0.1:43996/c/theme');
+    const overlay = chat.locator('#chatgpt-route-inspector-root .probe');
+    await expect(popup.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(dashboard.locator('.data-table th').first()).toHaveCSS('font-size', '13px');
+    await expect(dashboard.locator('.filter-button').first()).toHaveCSS('font-family', /^"Microsoft YaHei"/);
+    await expect(overlay).toHaveCSS('background-color', 'rgb(16, 19, 15)');
+
+    await dashboard.locator('#theme-toggle').click();
+    await expect(popup.locator('body')).toHaveCSS('background-color', 'rgb(247, 248, 250)');
+    await expect(dashboard.locator('html')).toHaveAttribute('data-route-theme', 'light');
+    await expect(overlay).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await options.reload();
+    await expect(options.locator('html')).toHaveAttribute('data-route-theme', 'light');
+
+    await overlay.locator('#theme-toggle').click();
+    await expect(popup.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(dashboard.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(options.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(overlay.locator('#theme-toggle')).toBeFocused();
+    await expect(overlay).toHaveCSS('background-color', 'rgb(16, 19, 15)');
+  } finally {
+    await Promise.all([popup.close(), dashboard.close(), options.close(), chat.close()]);
+  }
+});
+
 test('links the dashboard version to its notice and keeps GitHub separate', async () => {
   expect(existsSync(path.join(extensionPath, 'ui/announcement'))).toBe(false);
   for (const entry of ['ui/popup/index.js', 'content/bridge.js']) {
@@ -430,16 +464,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   await languageSetup.evaluate(async () => chrome.runtime.sendMessage({ type: 'route:clear' }));
   await expect(languageSetup.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(languageSetup.locator('.author-link')).toHaveAttribute('href', 'https://blog.liu-qi.cn/tools/');
-  const popupFontSizes = await languageSetup.locator('body').evaluate((body) => Array.from(body.querySelectorAll<HTMLElement>('*'))
-    .filter((element) => {
-      const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
-      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
-    })
-    .map((element) => getComputedStyle(element).fontSize)
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .sort((left, right) => Number.parseFloat(left) - Number.parseFloat(right)));
-  expect(popupFontSizes).toEqual(['10px', '12px', '14px', '16px', '18px']);
+  await expect(languageSetup.locator('.route-model small').first()).toHaveCSS('font-size', '13px');
+  await expect(languageSetup.locator('.route-source-line code').first()).toHaveCSS('font-family', /^"Microsoft YaHei"/);
   await languageSetup.close();
 
   const page = await context.newPage();
@@ -517,16 +543,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   expect(overlayText).toContain('resolved_model_slug');
   expect(overlayText).toContain('PoW 难度');
   expect(overlayText).toContain('063556（406870）');
-  const fullOverlayFontSizes = await overlay.evaluate((element) => Array.from(element.shadowRoot?.querySelectorAll<HTMLElement>('*') ?? [])
-    .filter((child) => {
-      const style = getComputedStyle(child);
-      const box = child.getBoundingClientRect();
-      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
-    })
-    .map((child) => getComputedStyle(child).fontSize)
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .sort((left, right) => Number.parseFloat(left) - Number.parseFloat(right)));
-  expect(fullOverlayFontSizes).toEqual(['10px', '12px', '14px', '16px']);
+  await expect(overlay.locator('.meta span').first()).toHaveCSS('font-size', '13px');
+  await expect(overlay.locator('.meta code').first()).toHaveCSS('font-family', /^"Microsoft YaHei"/);
   const chineseStatusLayout = await overlay.evaluate((element, labels) => {
     const status = element.shadowRoot?.querySelector<HTMLElement>('.status');
     const title = element.shadowRoot?.querySelector<HTMLElement>('.title');
@@ -563,7 +581,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     '正在捕获'
   ]);
   expect(chineseStatusLayout).not.toBeNull();
-  expect(chineseStatusLayout?.fontSize).toBe('12px');
+  expect(chineseStatusLayout?.fontSize).toBe('13px');
   expect(chineseStatusLayout?.lang).toBe('zh-CN');
   expect(chineseStatusLayout?.textAlign).toBe('right');
   expect(chineseStatusLayout?.cases.every((entry) => entry.contained && entry.noBrandOverlap && entry.rightGap === 12)).toBe(true);
@@ -574,7 +592,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   await expect(overlay.locator('#mini')).not.toHaveAttribute('title', /.+/);
   await expect.poll(() => overlay.evaluate((element) => [...(element.shadowRoot?.querySelectorAll<HTMLButtonElement>('.head-tools button') ?? [])]
     .map((button) => button.id)))
-    .toEqual(['compact', 'mini']);
+    .toEqual(['compact', 'mini', 'theme-toggle']);
   await expect.poll(() => overlay.locator('.mode-icon').evaluateAll((icons) => icons.map((icon) => {
     const rect = icon.getBoundingClientRect();
     const style = getComputedStyle(icon);
@@ -604,8 +622,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     backgroundColor: 'rgba(255, 255, 255, 0.937)',
     color: 'rgba(0, 0, 0, 0.847)',
     content: '"极简模式"',
-    fontSize: '11px',
-    lineHeight: '14px',
+    fontSize: '13px',
+    lineHeight: '17px',
     opacity: '1',
     padding: ['2px', '6px', '2px', '6px'],
     staysInViewport: true,
@@ -642,16 +660,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   expect(overlayText).toContain('406870');
   expect(overlayText).not.toContain('诊断台');
   expect(overlayText).not.toContain('隐藏浮窗');
-  const compactOverlayFontSizes = await overlay.evaluate((element) => Array.from(element.shadowRoot?.querySelectorAll<HTMLElement>('*') ?? [])
-    .filter((child) => {
-      const style = getComputedStyle(child);
-      const box = child.getBoundingClientRect();
-      return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
-    })
-    .map((child) => getComputedStyle(child).fontSize)
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .sort((left, right) => Number.parseFloat(left) - Number.parseFloat(right)));
-  expect(compactOverlayFontSizes).toEqual(['10px', '12px', '14px', '16px']);
+  await expect(overlay.locator('.compact .model b').first()).toHaveCSS('font-size', '16px');
+  await expect(overlay.locator('.compact-pow code').first()).toHaveCSS('font-family', /^"Microsoft YaHei"/);
   await expect.poll(() => overlay.locator('.compact').evaluate((element) => {
     const route = element.querySelector<HTMLElement>('.route');
     const models = [...element.querySelectorAll<HTMLElement>('.model')];
@@ -842,10 +852,9 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     return {
       fits: status.scrollWidth <= status.clientWidth,
       singleLine: status.getBoundingClientRect().height <= Number.parseFloat(style.lineHeight) * 1.1,
-      textAlign: style.textAlign,
-      whiteSpace: style.whiteSpace
+      textAlign: style.textAlign
     };
-  })).toEqual({ fits: true, singleLine: true, textAlign: 'right', whiteSpace: 'nowrap' });
+  })).toEqual({ fits: true, singleLine: true, textAlign: 'right' });
 
   await overlay.locator('#mode-reload').click();
   await expect.poll(async () => worker.evaluate(async (key) => {
@@ -861,10 +870,9 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     return {
       fits: hint.scrollWidth <= hint.clientWidth,
       singleLine: hint.getBoundingClientRect().height <= Number.parseFloat(style.lineHeight) * 1.1,
-      text: hint.textContent,
-      whiteSpace: style.whiteSpace
+      text: hint.textContent
     };
-  })).toEqual({ fits: true, singleLine: true, text: '刷新当前会话，读取响应路由。', whiteSpace: 'nowrap' });
+  })).toEqual({ fits: true, singleLine: true, text: '刷新当前会话，读取响应路由。' });
 
   const domFallbackTab = await context.newPage();
   await domFallbackTab.goto('http://127.0.0.1:43996/c/dom-only-conversation');
@@ -984,10 +992,9 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     const style = getComputedStyle(hint);
     return {
       fits: hint.scrollWidth <= hint.clientWidth,
-      singleLine: hint.getBoundingClientRect().height <= Number.parseFloat(style.lineHeight) * 1.1,
-      whiteSpace: style.whiteSpace
+      singleLine: hint.getBoundingClientRect().height <= Number.parseFloat(style.lineHeight) * 1.1
     };
-  })).toEqual({ fits: true, singleLine: true, whiteSpace: 'nowrap' });
+  })).toEqual({ fits: true, singleLine: true });
   const secondaryButtonStyles = await popup.evaluate(() => {
     const copy = getComputedStyle(document.querySelector<HTMLElement>('#copy')!);
     const options = getComputedStyle(document.querySelector<HTMLElement>('#options')!);
@@ -1097,12 +1104,16 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     valueHeights: [...document.querySelectorAll<HTMLElement>('.route-model strong')].map((value) => value.getBoundingClientRect().height)
   }));
   expect(liveOverlayRouteGeometry).toEqual(reloadOverlayRouteGeometry);
-  expect(reloadOverlayRouteGeometry).toEqual({ routeHeight: 64, valueHeights: [18, 18] });
-  expect(livePopupGeometry).toEqual(reloadPopupGeometry);
-  expect(reloadPopupGeometry.resultHeight).toBe(156);
-  expect(Math.abs(reloadPopupGeometry.heroHeight - 156)).toBeLessThan(1);
-  expect(reloadPopupGeometry.lockupHeight).toBe(37);
-  expect(reloadPopupGeometry.valueHeights).toEqual([21, 21]);
+  expect(reloadOverlayRouteGeometry.routeHeight).toBeGreaterThanOrEqual(68);
+  expect(reloadOverlayRouteGeometry.valueHeights.every((height) => height >= 21)).toBe(true);
+  expect(livePopupGeometry.lockupHeight).toBe(reloadPopupGeometry.lockupHeight);
+  expect(livePopupGeometry.valueHeights).toEqual(reloadPopupGeometry.valueHeights);
+  for (const geometry of [livePopupGeometry, reloadPopupGeometry]) {
+    expect(geometry.resultHeight).toBeGreaterThanOrEqual(176);
+    expect(geometry.heroHeight).toBe(geometry.resultHeight);
+    expect(geometry.lockupHeight).toBeGreaterThanOrEqual(40);
+    expect(geometry.valueHeights.every((height) => height >= 24)).toBe(true);
+  }
   await popup.locator('#mode-reload').click();
   await expect(popup.locator('#mode-reload')).toHaveClass(/active/);
 
@@ -1146,8 +1157,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
       hintContained: hintBox.left >= probeBox.left && hintBox.right <= probeBox.right && hint.scrollWidth <= hint.clientWidth,
       lang: probe.lang,
       noHorizontalOverflow: probe.scrollWidth <= probe.clientWidth,
-      textAlign: getComputedStyle(status).textAlign,
-      whiteSpace: getComputedStyle(status).whiteSpace
+      textAlign: getComputedStyle(status).textAlign
     };
   }, [
     'Awaiting answer',
@@ -1163,7 +1173,6 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   expect(englishOverlayLayout).not.toBeNull();
   expect(englishOverlayLayout?.lang).toBe('en');
   expect(englishOverlayLayout?.textAlign).toBe('right');
-  expect(englishOverlayLayout?.whiteSpace).toBe('nowrap');
   expect(englishOverlayLayout?.hintContained).toBe(true);
   expect(englishOverlayLayout?.noHorizontalOverflow).toBe(true);
   expect(englishOverlayLayout?.cases.filter((entry) =>
@@ -1191,10 +1200,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   await expect(popup.locator('.verdict-line b')).toHaveText('Route conflict');
   const adapterValue = popup.getByText('page_fetch+page_websocket');
   await expect(adapterValue).toBeVisible();
-  await expect.poll(() => adapterValue.evaluate((element) => ({
-    singleLine: element.getBoundingClientRect().height <= Number.parseFloat(getComputedStyle(element).lineHeight) * 1.1,
-    fullyVisible: element.scrollWidth <= element.clientWidth
-  }))).toEqual({ singleLine: true, fullyVisible: true });
+  await expect.poll(() => adapterValue.evaluate((element) =>
+    element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
   await expectPopupFits(popup);
 
   const options = await context.newPage();

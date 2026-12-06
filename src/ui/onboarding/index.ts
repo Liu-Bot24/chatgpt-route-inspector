@@ -1,12 +1,14 @@
 import type { InspectorState } from '../../core/types';
 import { getState, send, subscribe } from '../shared/client';
 import { applyStaticTranslations, bindLanguageSwitch } from '../shared/i18n';
+import { applyTheme } from '../shared/theme';
 
 let state: InspectorState;
 
 function render(next: InspectorState): void {
   state = next;
   applyStaticTranslations(state.settings.uiLanguage);
+  applyTheme(state.settings);
 }
 
 bindLanguageSwitch(async (uiLanguage) => {

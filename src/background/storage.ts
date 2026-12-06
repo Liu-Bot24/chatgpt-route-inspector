@@ -49,6 +49,7 @@ async function loadState(): Promise<InspectorState> {
       ...candidate.settings,
       captureMode,
       uiLanguage,
+      theme: candidate.settings?.theme === 'light' ? 'light' : DEFAULT_SETTINGS.theme,
       overlayMode,
       overlayMinimized: overlayMode !== 'full'
     },

@@ -172,6 +172,8 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (respo
       return sender.tab?.id === undefined ? { ok: true, state } : { ok: true, state, tabId: sender.tab.id };
     }
     if (request.type === 'route:update-settings') {
+      const { theme } = request.settings;
+      if (theme !== undefined && theme !== 'light' && theme !== 'dark') return { ok: false, error: 'Invalid UI theme.' };
       const requestedLanguage = request.settings.uiLanguage;
       const uiLanguage = requestedLanguage === undefined ? undefined : normalizeUiLanguage(requestedLanguage);
       if (requestedLanguage !== undefined && !uiLanguage) return { ok: false, error: 'Invalid UI language.' };

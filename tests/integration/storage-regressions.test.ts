@@ -19,6 +19,15 @@ function observation(id: string, n: number): RouteObservation {
     resolvedModelSlug: id, observedAt: new Date(1600000000000 + n).toISOString() };
 }
 
+it.each([[undefined, 'dark'], ['light', 'light'], ['invalid', 'dark']])(
+  'loads the stored theme %s as %s', async (theme, expected) => {
+    const db = disk();
+    await db.set({ chatgptRouteInspectorStateV1: { settings: { theme } } });
+    const storage = await import('../../src/background/storage');
+    expect((await storage.readState()).settings).toMatchObject({ theme: expected });
+  }
+);
+
 // M45 275d8d1
 it.each(cases)('M45 queued pauses precede a mixed burst of route and PoW writes $n', async ({ id, n }) => {
   disk();

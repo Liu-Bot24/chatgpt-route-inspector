@@ -21,6 +21,7 @@ import {
   verdictTone
 } from '../shared/client';
 import { applyStaticTranslations, bindLanguageSwitch, t, type TranslationKey } from '../shared/i18n';
+import { applyTheme, bindThemeToggle } from '../shared/theme';
 import type { BridgePingRequest } from '../../shared/messages';
 
 const hero = document.querySelector<HTMLElement>('#hero');
@@ -83,6 +84,7 @@ function render(next: InspectorState): void {
   const turn = latestForTab(state, tabId, mode);
   const pow = latestPowForTab(state, tabId);
   applyStaticTranslations(language);
+  applyTheme(state.settings);
   document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((button) => {
     button.classList.toggle('active', button.dataset.mode === mode);
     button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
@@ -168,6 +170,7 @@ async function setOverlayEnabled(overlayEnabled: boolean): Promise<void> {
   showFeedback(overlayEnabled ? 'status.overlayShown' : 'status.overlayHidden');
 }
 
+bindThemeToggle(render);
 bindLanguageSwitch(setLanguage);
 document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((button) => button.addEventListener('click', () => {
   const mode = button.dataset.mode;

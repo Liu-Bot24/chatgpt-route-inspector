@@ -5,16 +5,16 @@ import { t } from './i18n';
 
 export const suspectedDowngradeHintStyles = `
   .suspect-hint{position:relative;z-index:8;display:inline-block;max-width:116px;justify-self:end}
-  .suspect-trigger.status{display:block;max-width:116px;border:0;padding:0;background:transparent;color:#f4e45e;cursor:help;text-align:right}
+  .suspect-trigger.status{display:block;max-width:116px;border:0;padding:0;background:transparent;color:var(--ri-suspect);cursor:help;text-align:right}
   .probe:lang(en) .suspect-trigger.status{white-space:normal}
-  .suspect-trigger:focus-visible,.suspect-popover a:focus-visible{outline:2px solid #f4e45e;outline-offset:2px}
+  .suspect-trigger:focus-visible,.suspect-popover a:focus-visible{outline:2px solid var(--ri-suspect);outline-offset:2px}
   .suspect-popover{position:absolute;top:100%;right:0;z-index:9;width:min(286px,calc(100vw - 30px));padding-top:5px;visibility:hidden;opacity:0;white-space:normal}
-  .suspect-popover a{display:block;padding:12px;border:1px solid #697461;background:#171b16;color:#f3f5ec;box-shadow:0 8px 24px rgba(0,0,0,.4);font:12px/1.65 "Bahnschrift",sans-serif;text-decoration:none;overflow-wrap:anywhere}
-  .suspect-popover a:hover{border-color:#f4e45e}
-  .suspect-popover strong{color:#f4e45e;text-decoration:underline;text-underline-offset:3px;font-weight:400;white-space:nowrap}
+  .suspect-popover a{display:block;padding:12px;border:1px solid var(--ri-secondary);background:var(--ri-panel);color:var(--ri-text);box-shadow:0 8px 24px rgba(0,0,0,.4);font:12px/1.65 var(--ri-font);text-decoration:none;overflow-wrap:anywhere}
+  .suspect-popover a:hover{border-color:var(--ri-suspect)}
+  .suspect-popover strong{color:var(--ri-suspect);text-decoration:underline;text-underline-offset:3px;font-weight:400;white-space:nowrap}
   .suspect-hint:hover .suspect-popover,.suspect-hint:focus-within .suspect-popover{visibility:visible;opacity:1}
   .suspect-hint[data-dismissed] .suspect-popover{visibility:hidden;opacity:0}
-  .suspect-error{display:block;color:#f07868}.suspect-error[hidden]{display:none}
+  .suspect-error{display:block;color:var(--ri-danger)}.suspect-error[hidden]{display:none}
 `;
 
 export function suspectedDowngradeHintMarkup(language: UiLanguage, url: string): string {

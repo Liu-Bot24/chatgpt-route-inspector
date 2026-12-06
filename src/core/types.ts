@@ -5,6 +5,7 @@ import type { TaskKind } from './task-kind';
 export type CaptureSource = 'page_fetch' | 'page_websocket' | 'conversation_record' | 'assistant_dom';
 export type CaptureMode = 'live' | 'reload';
 export type UiLanguage = 'zh' | 'en';
+export type UiTheme = 'dark' | 'light';
 export type OverlayMode = 'full' | 'compact' | 'mini' | 'docked';
 export type CapturePhase = 'requested' | 'responding' | 'completed' | 'failed';
 export type RouteVerdict = 'normal' | 'mismatch' | 'conflict' | 'unknown' | 'auto_reasoning' | 'suspected_downgrade' | 'work_unverifiable' | TaskKind;
@@ -112,6 +113,7 @@ export interface InspectorSettings {
   /** Display selection only; both capture channels run while automatic capture is enabled. */
   captureMode: CaptureMode;
   uiLanguage: UiLanguage;
+  theme: UiTheme;
 }
 
 export interface PowObservation {
@@ -189,5 +191,6 @@ export const DEFAULT_SETTINGS: InspectorSettings = {
   includeRequestIdsInExport: false,
   autoCaptureEnabled: true,
   captureMode: 'live',
-  uiLanguage: 'en'
+  uiLanguage: 'en',
+  theme: 'dark'
 };
