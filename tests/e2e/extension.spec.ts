@@ -174,6 +174,91 @@ test.afterAll(async () => {
   }
 });
 
+test('shares the saved theme across extension pages and the overlay', async () => {
+  const popup = await context.newPage();
+  const dashboard = await context.newPage();
+  const options = await context.newPage();
+  const chat = await context.newPage();
+  try {
+    await popup.goto(`chrome-extension://${extensionId}/ui/popup/index.html`);
+    await dashboard.goto(`chrome-extension://${extensionId}/ui/dashboard/index.html`);
+    await options.goto(`chrome-extension://${extensionId}/ui/options/index.html`);
+    await chat.goto('http://127.0.0.1:43996/c/theme');
+    const overlay = chat.locator('#chatgpt-route-inspector-root .probe');
+    await expect(popup.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(overlay).toHaveCSS('background-color', 'rgb(16, 19, 15)');
+
+    await dashboard.locator('#theme-toggle').click();
+    await expect(popup.locator('body')).toHaveCSS('background-color', 'rgb(247, 248, 250)');
+    await expect(dashboard.locator('html')).toHaveAttribute('data-route-theme', 'light');
+    await expect(overlay).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect.poll(() => worker.evaluate(async (key) => {
+      return (await chrome.storage.local.get(key))[key].settings.theme;
+    }, storageKey)).toBe('light');
+    await options.reload();
+    await expect(options.locator('html')).toHaveAttribute('data-route-theme', 'light');
+
+    await overlay.locator('#theme-toggle').click();
+    await expect(popup.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(dashboard.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(options.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+    await expect(overlay.locator('#theme-toggle')).toBeFocused();
+    await expect(overlay).toHaveCSS('background-color', 'rgb(16, 19, 15)');
+  } finally {
+    await Promise.all([popup.close(), dashboard.close(), options.close(), chat.close()]);
+  }
+});
+
+test('can reach the PoW and footer in a tall deep research popup in both themes', async () => {
+  const chat = await context.newPage();
+  const popup = await context.newPage();
+  const planningModel = 'research-planning-'.repeat(14);
+  const reportModel = 'research-report-'.repeat(16);
+  try {
+    await chat.goto('http://127.0.0.1:43996/c/research-popup');
+    await expect(chat.locator('#chatgpt-route-inspector-root')).toHaveCount(1);
+    const tabId = await worker.evaluate(async () => (await chrome.tabs.query({})).find((tab) => tab.url?.endsWith('/c/research-popup'))!.id!);
+    const captureContext = () => worker.evaluate(async ({ key, tabId }) => {
+      return (await chrome.storage.local.get(key))[key].captureContexts?.[tabId];
+    }, { key: storageKey, tabId });
+    await expect.poll(captureContext).toBeTruthy();
+    const captureContextId = (await captureContext()).id;
+    await chat.evaluate(({ captureContextId, planningModel, reportModel }) => {
+      window.postMessage({ source: 'chatgpt-route-inspector', version: 1, observation: {
+        captureId: 'research-popup', captureContextId, source: 'page_fetch', captureMode: 'live', phase: 'completed',
+        observedAt: new Date().toISOString(), conversationId: 'research-popup', taskKind: 'deep_research',
+        requestedModel: 'research', resolvedModelSlug: planningModel, researchReportModel: reportModel
+      } }, location.origin);
+    }, { captureContextId, planningModel, reportModel });
+
+    await popup.setViewportSize({ width: 640, height: 600 });
+    await popup.goto(`chrome-extension://${extensionId}/ui/popup/index.html`);
+    await chat.bringToFront();
+    await popup.reload();
+    await expect(popup.locator('#hero .route-source-line').last()).toContainText(reportModel);
+    const pow = popup.locator('.pow-readout');
+    const footer = popup.locator('.footer-link');
+    await popup.mouse.wheel(0, 650);
+    await expect(pow).toBeInViewport({ ratio: 1 });
+    await expect(footer).toBeInViewport({ ratio: 1 });
+
+    await popup.setViewportSize({ width: 640, height: 300 });
+    for (const theme of ['dark', 'light']) {
+      await expect(popup.locator('html')).toHaveAttribute('data-route-theme', theme);
+      await popup.evaluate(() => window.scrollTo(0, 0));
+      await expect(footer).not.toBeInViewport();
+      await popup.mouse.wheel(0, 650);
+      await expect(pow).toBeInViewport({ ratio: 1 });
+      await expect(footer).toBeInViewport({ ratio: 1 });
+      expect(await popup.evaluate(() => window.scrollX)).toBe(0);
+      await popup.locator('#theme-toggle').click();
+    }
+    await expect(popup.locator('html')).toHaveAttribute('data-route-theme', 'dark');
+  } finally {
+    await Promise.all([popup.close(), chat.close()]);
+  }
+});
+
 test('links the dashboard version to its notice and keeps GitHub separate', async () => {
   expect(existsSync(path.join(extensionPath, 'ui/announcement'))).toBe(false);
   for (const entry of ['ui/popup/index.js', 'content/bridge.js']) {

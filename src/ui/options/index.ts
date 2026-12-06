@@ -2,6 +2,7 @@ import type { InspectorState } from '../../core/types';
 import { isStaleState } from '../../core/state';
 import { getState, send, subscribe } from '../shared/client';
 import { applyStaticTranslations, bindLanguageSwitch, t } from '../shared/i18n';
+import { applyTheme, bindThemeToggle } from '../shared/theme';
 
 let state: InspectorState;
 let controlsInitialized = false;
@@ -21,6 +22,7 @@ function render(next: InspectorState, syncControls = false): void {
   if (isStaleState(state, next)) return;
   state = next;
   applyStaticTranslations(state.settings.uiLanguage);
+  applyTheme(state.settings);
   if (!syncControls && controlsInitialized) return;
   controlsInitialized = true;
   input<HTMLInputElement>('#auto').checked = state.settings.autoCaptureEnabled;
@@ -28,6 +30,7 @@ function render(next: InspectorState, syncControls = false): void {
   input<HTMLSelectElement>('#ids').value = String(state.settings.includeRequestIdsInExport);
 }
 
+bindThemeToggle(render);
 bindLanguageSwitch(async (uiLanguage) => {
   if (state?.settings.uiLanguage === uiLanguage) return;
   const response = await send({ type: 'route:update-settings', settings: { uiLanguage } });
