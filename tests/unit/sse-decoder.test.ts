@@ -95,13 +95,59 @@ describe('SSE delta v1 decoding', () => {
     expect(parseSseResponse(raw)).toMatchObject({ responseModelSlug: null, resolvedModelSlug: null });
   });
 
-  it('fails explicitly for unknown encodings, bad patches, excessive events and channels', () => {
+  it('fails explicitly for unknown encodings and bad patches', () => {
     expect(() => parseSseResponse('event: delta_encoding\ndata: "v2"\n\n')).toThrow('unsupported_delta_encoding');
     expect(() => parseSseResponse(event({ p: null, v: {} }))).toThrow('invalid_stream_delta');
     expect(() => parseSseResponse(event({ o: 'patch', v: 'invalid' }))).toThrow('invalid_stream_delta');
     expect(() => parseSseResponse('event: delta\ndata: {broken}\n\n')).toThrow('invalid_stream_delta');
-    expect(() => new ResponseStreamParser().push('x'.repeat(1024 * 1024 + 1))).toThrow('stream_event_too_large');
-    expect(() => parseSseResponse(Array.from({ length: 33 }, (_, i) => root('assistant', i)).join(''))).toThrow('stream_channel_limit');
+  });
+
+  it('skips one oversized event and keeps decoding, without placing values under a lost header', () => {
+    const parser = new ResponseStreamParser();
+    const big = 'x'.repeat(1024 * 1024 + 10);
+    parser.push(root('assistant'));
+    // Oversized delta whose own header is unknowable once dropped.
+    parser.push(`event: delta\ndata: {"p":"/message/content/parts/0","o":"append","v":"${big}"}\n\n`);
+    // Inherits c/p/o from the dropped event: must be skipped, never written to an old path.
+    parser.push(event({ v: 'gpt-fake' }));
+    parser.push(event({ c: 0, p: '/message/metadata', o: 'append', v: { resolved_model_slug: 'gpt-6-mini' } }));
+    parser.push(event({ v: { model_slug: 'gpt-6-pro' } }));
+    const fields = parser.finish();
+    expect(fields).toMatchObject({ resolvedModelSlug: 'gpt-6-mini', responseModelSlug: 'gpt-6-pro' });
+    expect(parser.skipped()).toEqual({ stream_event_too_large: 1, stream_header_lost: 1 });
+  });
+
+  it('drops an oversized line split across pushes and resumes at the next event', () => {
+    const parser = new ResponseStreamParser();
+    parser.push(root('assistant'));
+    parser.push('event: delta\ndata: "' + 'y'.repeat(700 * 1024));
+    parser.push('y'.repeat(700 * 1024));
+    parser.push('tail"\n\n');
+    parser.push(event({ c: 0, p: '/message/metadata', o: 'append', v: { model_slug: 'gpt-6-pro' } }));
+    expect(parser.finish().responseModelSlug).toBe('gpt-6-pro');
+    expect(parser.skipped()).toEqual({ stream_event_too_large: 1 });
+  });
+
+  it('forgets the least recently used channel so a late message still yields its route', () => {
+    const many = new ResponseStreamParser();
+    many.push(Array.from({ length: 80 }, (_, i) => root('tool', i)).join(''));
+    // The final assistant message arrives after 80 tool messages, on channel 80.
+    many.push(root('assistant', 80));
+    many.push(event({ c: 80, p: '/message/metadata', o: 'append', v: { resolved_model_slug: 'gpt-6-mini', model_slug: 'gpt-6-pro' } }));
+    expect(many.finish()).toMatchObject({ resolvedModelSlug: 'gpt-6-mini', responseModelSlug: 'gpt-6-pro' });
+    expect(many.skipped()).toEqual({ stream_channel_evicted: 49 });
+  });
+
+  it('skips an event past the metadata limit and resets the affected channel', () => {
+
+    const parser = new ResponseStreamParser();
+    parser.push(root('assistant'));
+    parser.push(event({ p: '/message/metadata', o: 'append', v: { model_slug: 'gpt-6-pro' } }));
+    parser.push(event({ p: '/message/metadata/messages', o: 'add', v: Array.from({ length: 129 }, () => 1) }));
+    // The header of the skipped event is valid, so an inheriting event still lands on its path.
+    parser.push(event({ c: 0, p: '/message', o: 'add', v: { author: { role: 'assistant' }, metadata: { model_slug: 'gpt-6-mini' } } }));
+    expect(parser.finish().responseModelSlug).toBe('gpt-6-mini');
+    expect(parser.skipped()).toEqual({ stream_metadata_limit: 1 });
   });
 
   it('rejects prototype paths and clears inherited roles when a new encoded stream begins', () => {

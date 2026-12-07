@@ -57,7 +57,7 @@ it('prefers the actual reload response over a later DOM fallback without merging
   expect(record.sources).toEqual(['conversation_record']);
 });
 
-it.each([true, false])('keeps explicit network conflict ahead of DOM (conflict=%s)', (conflict) => {
+it.each([true, false])('keeps explicit network evidence ahead of DOM (server fields differ=%s)', (conflict) => {
   const { data, observation } = state();
   const record = createTurn({ ...observation, source: 'conversation_record', captureMode: 'reload',
     resolvedModelSlug: 'gpt-5-6-thinking', serverModelSlug: conflict ? 'gpt-5-4-thinking' : 'gpt-5-6-thinking' });
@@ -65,7 +65,7 @@ it.each([true, false])('keeps explicit network conflict ahead of DOM (conflict=%
     resolvedModelSlug: null, domModelSlug: 'gpt-5-6-thinking' });
   data.turns = [dom, record];
   expect(latestInContext(data, 1, 'reload')).toBe(record);
-  if (conflict) expect(record.verdict).toBe('conflict');
+  if (conflict) expect(record.routeModel).toBe('gpt-5-6-thinking');
 });
 
 it('still permits DOM fallback when the network record has no response evidence', () => {

@@ -107,7 +107,11 @@ data-message-model-slug="gpt-…"
   }))
 ```
 
-`data-message-model-slug` 与 assistant `metadata.model_slug` 属于同一“模型标签”层，不能单独证明实际路由。若刷新时出现 `GET /backend-api/conversation/{conversation_id}`，应在其 Response 中另找 `resolved_model_slug` 或 `server_ste_metadata.model_slug`。当前结构里 `resolved_model_slug` 可能位于 user message 的 metadata，而其子 assistant message 保存 `model_slug` 标签；这仍应读作“实际路由字段 + assistant 模型标签”，不应把 user 的 `model_slug` 当成 assistant 标签。
+`data-message-model-slug` 与 assistant `metadata.model_slug` 属于同一“模型标签”层，不能单独证明实际路由。改派时标签仍显示所选模型。
+
+2026-12 实测：保存的会话有时保留 `resolved_model_slug`，有时不保留。一轮改派的 GPT 6 回答在实时流里带 `resolved_model_slug = gpt-6-mini`，刷新后读取的会话 JSON 共 399 个字段，任何消息都没有这个字段；5.6 Pro 的回答则每条消息都保留。会话保留时，重载以它与回答标签比较判断；不保留时，重载本身无法判断改派。
+
+扩展把实时捕获的结果单独保存，最多 2000 条。重载记录与实时结果的会话 ID 和 `request_id` 都相同时，认定为同一个回答。重载自己无法判断（会话没保存改派字段）且当时实时检测到改派时，重载记录显示当时的结果，并标注“（实时捕获时）”；实时结果为一致或其他结论时不覆盖。核对时可在 DevTools 的会话 JSON 里找到该回答的 `request_id`，与诊断台详情里的“请求 ID”对照。
 
 重载复查通常没有原始 POST 请求体中的 requested `model`。如果又只有 DOM 标签，那么请求模型和实际路由都未知；除非能对应到原始 POST 或实际路由字段，否则不要补造任何一侧。
 
@@ -159,8 +163,10 @@ BigInt(`0x${'063556'.replace(/^0x/i, '')}`).toString(10)
 - 实际路由字段存在且值一致：显示这个精确值，不附加百分比。
 - requested 与实际路由都有：相同为正常，不同为错配。
 - 只有重载 DOM 的 `data-message-model-slug`：显示“仅取得模型标签 / 未取得实际路由”。
+- 重载记录只有模型标签，但同一回答（会话 ID 与 `request_id` 相同）实时捕获时检测到改派：显示实时捕获时的判定和路由，标注“（实时捕获时）”；重载记录自己的字段仍单独列出。
 - 模型标签与实际路由不同：同时展示两者，以实际路由字段作为 route，不叫字段冲突。
-- `resolved_model_slug` 与 `server_ste_metadata.model_slug` 互相矛盾：显示“实际路由字段冲突”。
+- `resolved_model_slug` 与 `server_ste_metadata.model_slug` 不同：以 `resolved_model_slug` 为准，另一个值列在判定理由里，不叫字段冲突。
+- 只有 `server_ste_metadata.model_slug`：以它为准。两者都没有时不判改派，也不提示疑似降级。
 - 实际路由字段缺失：路由显示“未取得”。
 - `default_model_slug`、回答速度、风格、模型自述和单独的 UI 选择器截图不参与判断。
 

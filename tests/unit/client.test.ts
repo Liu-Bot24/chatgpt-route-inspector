@@ -27,8 +27,7 @@ function turn(tabId: number, captureMode: 'live' | 'reload', requestedModel: str
 }
 
 describe('popup current-tab selectors', () => {
-  it('keeps the yellow suspected marker distinct from the orange unknown marker', () => {
-    expect(verdictTone('suspected_downgrade')).toBe('suspect');
+  it('keeps the neutral Work marker distinct from the orange unknown marker', () => {
     expect(verdictTone('work_unverifiable')).toBe('neutral');
     expect(verdictTone('unknown')).toBe('amber');
   });

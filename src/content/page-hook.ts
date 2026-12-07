@@ -8,6 +8,8 @@ import {
 } from '../core/request-parser';
 import { mergeRouteFields, parseResponseValue, ResponseStreamParser } from '../core/response-parser';
 import type { CaptureContext, CaptureMode, PowObservation, RouteFields, RouteObservation, UsageQuotaFields } from '../core/types';
+import { parseFailureDetail } from '../core/failure';
+import { conversationRecordInventory, FieldInventory } from '../core/field-inventory';
 import { WebSocketRouteParser, type WebSocketRouteEvidence } from '../core/websocket-parser';
 import type { PageBridgeEnvelope } from '../shared/messages';
 import { TaskCaptures } from '../core/task-captures';
@@ -16,7 +18,9 @@ import { currentTaskIdentity, type TaskIdentity } from '../core/task-identity';
 const nativeFetch = window.fetch;
 const nativeWebSocket = window.WebSocket;
 const allowedOrigins = new Set(__ROUTE_INSPECTOR_ALLOWED_ORIGINS__);
-const MAX_CONVERSATION_RECORD_BYTES = 8 * 1024 * 1024;
+// Long Pro and background-task conversations exceed 8 MB (a 2026-12-07 record failed five reloads at 8 MB).
+// The page itself loads the whole record; this cap only stops a runaway body, well under V8's string limit.
+const MAX_CONVERSATION_RECORD_BYTES = 256 * 1024 * 1024;
 const MAX_POW_RESPONSE_BYTES = 256 * 1024;
 const MAX_PENDING_CAPTURES = 32;
 const MAX_CAPTURE_TOPICS = 8;
@@ -214,6 +218,20 @@ interface PendingLiveCapture extends ConversationCorrelation {
 }
 
 const pendingLiveCaptures = new Map<string, PendingLiveCapture>();
+/** Full field inventory per live capture: request body, HTTP stream and WebSocket continuation. */
+const liveInventories = new Map<string, FieldInventory>();
+
+function startInventory(captureId: string): FieldInventory {
+  while (liveInventories.size >= MAX_PENDING_CAPTURES) liveInventories.delete(liveInventories.keys().next().value!);
+  const inventory = new FieldInventory();
+  liveInventories.set(captureId, inventory);
+  return inventory;
+}
+
+function inventoryOf(captureId: string): { rawFields: ReturnType<FieldInventory['snapshot']> } | Record<string, never> {
+  const inventory = liveInventories.get(captureId);
+  return inventory && inventory.size > 0 ? { rawFields: inventory.snapshot() } : {};
+}
 
 function prunePendingCaptures(timestamp = Date.now()): void {
   for (const [captureId, pending] of pendingLiveCaptures) {
@@ -316,7 +334,8 @@ function handleWebSocketText(raw: string, parser: WebSocketRouteParser): void {
     for (const update of taskCaptures.consume(raw, captureContext.snapshot().id)) emit(update);
   }
   if (!canCapture('live') || pendingLiveCaptures.size === 0) { parser.clear(); return; }
-  const evidenceItems = parser.parse(raw);
+  const encodedItems = new Map<number, string>();
+  const evidenceItems = parser.parse(raw, (index, item) => encodedItems.set(index, item));
   const updates = new Map<string, { pending: PendingLiveCapture; fields: RouteFields; terminal: boolean; streamEnded: boolean; identityChanged: boolean }>();
 
   for (const evidence of evidenceItems) {
@@ -325,13 +344,21 @@ function handleWebSocketText(raw: string, parser: WebSocketRouteParser): void {
     // Expire idle handoffs, not long-running answers; progress without model fields counts.
     pending.expiresAt = Date.now() + PENDING_CAPTURE_TTL_MS;
     rememberTopic(pending, evidence.topicId);
+    const inventory = liveInventories.get(pending.captureId);
+    const encodedItem = encodedItems.get(evidence.itemIndex);
+    if (inventory && encodedItem) {
+      inventory.pushSse(encodedItem, 'ws');
+      inventory.finishSse('ws');
+    }
+    if (inventory && evidence.skipped) inventory.walk(evidence.skipped, 'ws:parser.skipped');
     const identityChanged = !pending.conversationId && evidence.conversationIds.length === 1;
     if (identityChanged) pending.conversationId = evidence.conversationIds[0] ?? null;
     if (evidence.errorCode) {
       emit({
         ...mergeRouteFields(updates.get(pending.captureId)?.fields ?? pending.webSocketFields, { conversationId: pending.conversationId }),
         captureId: pending.captureId, captureContextId: pending.captureContextId, source: 'page_websocket', captureMode: 'live', phase: 'failed',
-        observedAt: now(), startedAt: pending.startedAt, pageUrl: pending.pageUrl, errorCode: evidence.errorCode
+        observedAt: now(), startedAt: pending.startedAt, pageUrl: pending.pageUrl, errorCode: evidence.errorCode,
+        ...inventoryOf(pending.captureId)
       });
       updates.delete(pending.captureId);
       pendingLiveCaptures.delete(pending.captureId);
@@ -368,7 +395,8 @@ function handleWebSocketText(raw: string, parser: WebSocketRouteParser): void {
         observedAt,
         startedAt: pending.startedAt,
         pageUrl: pending.pageUrl,
-        ...pending.webSocketFields
+        ...pending.webSocketFields,
+        ...inventoryOf(pending.captureId)
       };
       if (terminal) observation.completedAt = observedAt;
       emit(observation);
@@ -376,6 +404,11 @@ function handleWebSocketText(raw: string, parser: WebSocketRouteParser): void {
     if (streamEnded) pendingLiveCaptures.delete(pending.captureId);
   }
 }
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
 
 async function parseSseStream(
   response: Response,
@@ -392,7 +425,10 @@ async function parseSseStream(
   inspectionReaders.set(reader, startedAt);
   const decoder = new TextDecoder();
   let handedOff = false;
+  let sawDone = false;
+  let aborted = false;
   const parser = new ResponseStreamParser((event) => {
+    if (event.done) sawDone = true;
     if (!event.done && epoch === captureEpoch && canCapture('live', startedAt)) {
       taskCaptures.rememberStream(captureId, captureContextId, event.value);
     }
@@ -417,12 +453,36 @@ async function parseSseStream(
     return mergeRouteFields(baseFields, parsed, streamQuota ?? {});
   };
   let lastSignature = fieldsSignature(fields);
+  const inventory = liveInventories.get(captureId);
+  // A parser failure must not end the inventory: keep reading so every later field is kept.
+  let parserError: unknown = null;
+  const parse = (step: () => RouteFields): void => {
+    if (parserError) return;
+    try { fields = mergeStreamFields(step()); } catch (error) { parserError = error; }
+  };
 
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        // ChatGPT aborts its own fetch once it has [DONE]; the cloned branch then rejects.
+        // That is a normal end. An abort before [DONE] is a stopped answer, unless the
+        // stream was already handed off to the WebSocket, which keeps the turn open.
+        if (!isAbortError(error)) throw error;
+        // sawDone and handedOff come from the parser, so after a parser failure they are stale:
+        // report the parser's own error, not an abort it made look premature.
+        if (parserError) throw parserError;
+        if (!sawDone && !handedOff) throw new Error('stream_aborted');
+        aborted = true;
+        break;
+      }
+      const { value, done } = chunk;
       if (epoch !== captureEpoch || !canCapture('live', startedAt)) return;
-      fields = mergeStreamFields(parser.push(decoder.decode(value, { stream: !done })));
+      const text = decoder.decode(value, { stream: !done });
+      inventory?.pushSse(text, 'stream');
+      parse(() => parser.push(text));
       const signature = fieldsSignature(fields);
       if (signature !== lastSignature) {
         lastSignature = signature;
@@ -440,8 +500,13 @@ async function parseSseStream(
       }
       if (done) break;
     }
-    fields = mergeStreamFields(parser.finish());
+    // A handed-off stream aborted mid-event may leave a partial buffer; it carries nothing final.
+    inventory?.finishSse('stream');
+    if (!aborted || sawDone) parse(() => parser.finish());
+    if (parserError) throw parserError;
   } finally {
+    const skipped = parser.skipped();
+    if (inventory && Object.keys(skipped).length > 0) inventory.walk(skipped, 'parser.skipped');
     // Cancel only the inspection branch of the cloned response; never block ChatGPT's reader.
     void reader.cancel().catch(() => undefined);
     inspectionReaders.delete(reader);
@@ -461,7 +526,8 @@ async function parseSseStream(
     startedAt,
     ...(!handedOff ? { completedAt: now() } : {}),
     pageUrl,
-    ...fields
+    ...fields,
+    ...inventoryOf(captureId)
   });
   if (!handedOff) pendingLiveCaptures.delete(captureId);
 }
@@ -503,6 +569,7 @@ async function parseConversationJson(
   const parsed: unknown = JSON.parse(raw);
   const taskAnchor = currentTaskIdentity(parsed);
   const parsedQuota = parseUsageQuota(parsed);
+  const rawFields = conversationRecordInventory(parsed);
   const results = parseResponseValue(parsed).filter((fields) =>
     Boolean(fields.responseModelSlug || fields.resolvedModelSlug || fields.serverModelSlug || fields.taskKind)
   );
@@ -532,7 +599,8 @@ async function parseConversationJson(
         completedAt: now(),
         pageUrl: candidate.visit.context.pageUrl,
         ...mergeRouteFields(quotaAtStart, fields, ownQuota ?? {}),
-        conversationId: conversationId ?? fields.conversationId
+        conversationId: conversationId ?? fields.conversationId,
+        ...(rawFields && results.length === 1 ? { rawFields } : {})
       }, results.length === 1 ? taskAnchor : null);
     }
   };
@@ -602,8 +670,12 @@ async function inspectFetch(
   const pageUrl = safePageUrl();
   const quotaAtStart = latestQuota ? { ...latestQuota } : {};
   const bodyPromise = endpoint.kind === 'conversation_stream' ? requestBody(input, init) : Promise.resolve(null);
+  const inventory = endpoint.kind === 'conversation_stream' ? startInventory(captureId) : null;
   const requestFieldsPromise = bodyPromise.then((raw) => {
     if (!raw) return null;
+    if (inventory) {
+      try { inventory.walk(JSON.parse(raw) as unknown, 'request'); } catch { /* not JSON: nothing to inventory */ }
+    }
     const parsed = parseConversationCapture(raw);
     const fields = mergeRouteFields(quotaAtStart, parsed.fields);
     const { correlation } = parsed;
@@ -629,7 +701,8 @@ async function inspectFetch(
     emit({
       captureId, captureContextId: reloadCandidate?.visit?.context.id ?? captureContextId, source: endpoint.kind === 'conversation_stream' ? 'page_fetch' : 'conversation_record',
       captureMode: mode ?? 'live', phase: 'failed', observedAt: now(), startedAt, completedAt: now(),
-      pageUrl, conversationId: endpoint.conversationId, errorCode
+      pageUrl, conversationId: endpoint.conversationId, errorCode,
+      ...(endpoint.kind === 'conversation_stream' ? inventoryOf(captureId) : {})
     });
   };
   let response: Response;
@@ -657,8 +730,13 @@ async function inspectFetch(
       else if (endpoint.kind === 'conversation_init') await parseQuotaJson(clone, startedAt, epoch);
       else if (endpoint.kind === 'conversation_stream') await parseSseStream(clone, captureId, startedAt, fields ?? mergeRouteFields(quotaAtStart), pageUrl, captureContextId, epoch);
       else if (reloadCandidate) await parseConversationJson(clone, captureId, startedAt, endpoint.conversationId, quotaAtStart, reloadCandidate, epoch);
-    }).catch((error: unknown) => failed(error instanceof Error && error.message === 'record_too_large'
-      ? 'record_too_large' : endpoint.kind === 'conversation_stream' ? 'stream_parse_failed' : 'record_parse_failed'));
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : '';
+      const generic = endpoint.kind === 'conversation_stream' ? 'stream_parse_failed' : 'record_parse_failed';
+      const detail = parseFailureDetail(error);
+      failed(message === 'record_too_large' || message === 'stream_aborted'
+        ? message : detail ? `${generic}:${detail}` : generic);
+    });
   } catch {
     void requestFieldsPromise.then(() => failed('response_clone_failed'));
   }

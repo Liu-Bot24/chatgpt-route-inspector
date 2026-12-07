@@ -1,20 +1,6 @@
+import { asRecord, nonEmptyString as stringValue, correlationId as correlationValue } from './value';
 import { EMPTY_ROUTE_FIELDS, type RouteFields } from './types';
 import { taskFromMessage } from './task-kind';
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-function correlationValue(value: unknown): string | null {
-  const string = stringValue(value);
-  return string && string.length <= 512 ? string : null;
-}
 
 function parseRoot(raw: string): Record<string, unknown> | null {
   try {

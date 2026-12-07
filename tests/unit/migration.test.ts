@@ -53,7 +53,8 @@ describe('stored turn migration', () => {
       sources: ['conversation_record'],
       responseModelSlug: 'gpt-5-5-mini'
     });
-    expect(turn).toMatchObject({ captureMode: 'reload', routeModel: 'gpt-5-5-mini', modelLabel: 'gpt-5-5-mini', verdict: 'unknown' });
+    // A reload judges a kept resolved_model_slug against the answer label.
+    expect(turn).toMatchObject({ captureMode: 'reload', routeModel: 'gpt-5-5-mini', modelLabel: 'gpt-5-5-mini', verdict: 'normal' });
   });
 
   it('infers reload mode for a stored assistant DOM observation', () => {
@@ -76,7 +77,7 @@ describe('stored turn migration', () => {
       pageUrl: 'https://chatgpt.com/backend-api/conversations/private-id',
       responseModelSlug: 'gpt-5-6-pro'
     });
-    expect(turn).toMatchObject({ captureMode: 'reload', routeModel: null, verdict: 'conflict' });
+    expect(turn).toMatchObject({ captureMode: 'reload', routeModel: 'gpt-5-5-mini', verdict: 'mismatch' });
   });
 
   it('keeps WebSocket-enriched live sources during migration', () => {

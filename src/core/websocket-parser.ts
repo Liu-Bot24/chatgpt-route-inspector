@@ -1,14 +1,13 @@
+import { asRecord, correlationId as boundedId } from './value';
 import { ResponseStreamParser } from './response-parser';
 import { EMPTY_ROUTE_FIELDS, type RouteFields } from './types';
 import { streamTaskIdentities, type TaskIdentity } from './task-identity';
-
-type UnknownRecord = Record<string, unknown>;
+import { parseFailureDetail } from './failure';
 
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_ENCODED_ITEM_BYTES = 1024 * 1024;
 const MAX_ENVELOPES = 16;
 const MAX_CORRELATION_IDS = 8;
-const MAX_ID_LENGTH = 512;
 
 export interface WebSocketRouteEvidence {
   topicId: string | null;
@@ -20,6 +19,10 @@ export interface WebSocketRouteEvidence {
   terminal: boolean;
   streamEnded: boolean;
   errorCode?: string;
+  /** Events skipped at a decoder limit over the topic's whole stream; set once it ends. */
+  skipped?: Record<string, number>;
+  /** Position of this item in the frame, for `parse`'s item callback. */
+  itemIndex: number;
 }
 
 interface CorrelationAccumulator {
@@ -28,18 +31,6 @@ interface CorrelationAccumulator {
   parentIds: string[];
   terminal: boolean;
   visited: number;
-}
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
-
-function boundedId(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH
-    ? value
-    : null;
 }
 
 function pushUnique(values: string[], value: string | null): void {
@@ -132,7 +123,8 @@ export class WebSocketRouteParser {
     return state;
   }
 
-  parse(raw: string): WebSocketRouteEvidence[] {
+  /** `onItem` sees each encoded item's SSE text transiently; evidence itself never holds it. */
+  parse(raw: string, onItem?: (index: number, encodedItem: string) => void): WebSocketRouteEvidence[] {
     if (raw.length === 0 || raw.length > MAX_FRAME_BYTES) return [];
     let parsed: unknown;
     try {
@@ -145,12 +137,13 @@ export class WebSocketRouteParser {
     const results: WebSocketRouteEvidence[] = [];
     const timestamp = Date.now();
     for (const [topic, state] of this.topics) if (state.expiresAt <= timestamp) this.topics.delete(topic);
-    for (const candidate of parsed.slice(0, MAX_ENVELOPES)) {
+    for (const [itemIndex, candidate] of parsed.slice(0, MAX_ENVELOPES).entries()) {
       const envelope = asRecord(candidate);
       const outerPayload = asRecord(envelope?.payload);
       const innerPayload = asRecord(outerPayload?.payload);
       const encodedItem = innerPayload?.encoded_item;
       if (typeof encodedItem !== 'string' || encodedItem.length === 0 || encodedItem.length > MAX_ENCODED_ITEM_BYTES) continue;
+      onItem?.(itemIndex, encodedItem);
       const topic = boundedId(envelope?.topic_id);
       const state = topic ? this.topics.get(topic) ?? this.state() : this.state();
       const previous = state.correlation;
@@ -164,11 +157,13 @@ export class WebSocketRouteParser {
         state.parser.push(encodedItem);
         // encoded_item contains whole SSE events; the delta context survives across items.
         fields = state.parser.finish();
-      } catch {
+      } catch (error) {
         fields = { ...EMPTY_ROUTE_FIELDS };
-        errorCode = 'stream_decode_failed';
+        const detail = parseFailureDetail(error);
+        errorCode = detail ? `stream_decode_failed:${detail}` : 'stream_decode_failed';
         state.streamEnded = true;
       }
+      const skipped = state.parser.skipped();
       const correlation = state.correlation;
       for (const key of ['conversationIds', 'messageIds', 'parentIds'] as const) {
         if (!state.reset && correlation[key].length === 0) correlation[key] = previous[key];
@@ -183,7 +178,9 @@ export class WebSocketRouteParser {
         taskIdentities: [...state.taskIdentities],
         terminal: correlation.terminal,
         streamEnded: state.streamEnded,
-        ...(errorCode ? { errorCode } : {})
+        itemIndex,
+        ...(errorCode ? { errorCode } : {}),
+        ...(state.streamEnded && Object.keys(skipped).length > 0 ? { skipped } : {})
       });
       if (topic) {
         this.topics.delete(topic);

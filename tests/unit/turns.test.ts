@@ -31,24 +31,24 @@ describe('route turn correlation', () => {
       routeModelSources: ['assistant.metadata.model_slug'] });
     expect(createTurn({ ...request, source: 'conversation_record', captureMode: 'reload',
       phase: 'completed', requestedModel: null, responseModelSlug: 'gpt-6-astra-wm-preview',
-      resolvedModelSlug: 'gpt-6-astra-wm-preview' }).verdict).toBe('unknown');
+      resolvedModelSlug: 'gpt-6-astra-wm-preview' }).verdict).toBe('normal');
     expect(createTurn({ ...request, phase: 'responding', requestedModel: 'gpt-6-astra-wm',
       serverModelSlug: 'gpt-6-astra-wm' }).verdict).toBe('normal');
   });
 
-  it('marks completed live and reload network responses without resolved_model_slug as suspected', () => {
+  it('never turns a missing resolved_model_slug into a verdict, live or reload', () => {
     const evidence = { ...request, phase: 'completed' as const, serverModelSlug: 'gpt-5-6-pro' };
-    expect(createTurn(evidence).verdict).toBe('suspected_downgrade');
+    expect(createTurn(evidence).verdict).toBe('normal');
     expect(createTurn({ ...evidence, phase: 'responding' }).verdict).toBe('normal');
     expect(createTurn({ ...evidence, phase: 'failed' }).verdict).toBe('normal');
     expect(createTurn({ ...evidence, resolvedModelSlug: 'gpt-5-6-pro' }).verdict).toBe('normal');
-    expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload' }).verdict).toBe('suspected_downgrade');
-    expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload', requestedModel: null }).verdict).toBe('suspected_downgrade');
+    expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload' }).verdict).toBe('normal');
+    expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload', requestedModel: null }).verdict).toBe('unknown');
     expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload', requestedModel: null, resolvedModelSlug: 'gpt-5-6-pro' }).verdict).toBe('unknown');
-    expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload', requestedModel: null, serverModelSlug: null, responseModelSlug: 'gpt-5-6-pro' }).verdict).toBe('suspected_downgrade');
+    expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload', requestedModel: null, serverModelSlug: null, responseModelSlug: 'gpt-5-6-pro' }).verdict).toBe('unknown');
     expect(createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload', requestedModel: null, serverModelSlug: null }).verdict).toBe('unknown');
     expect(createTurn({ ...evidence, source: 'assistant_dom' }).verdict).toBe('normal');
-    expect(createTurn({ ...evidence, requestedModel: null }).verdict).toBe('suspected_downgrade');
+    expect(createTurn({ ...evidence, requestedModel: null }).verdict).toBe('unknown');
     expect(createTurn({ ...request, phase: 'completed' }).verdict).toBe('unknown');
   });
 
@@ -57,8 +57,8 @@ describe('route turn correlation', () => {
     expect(createTurn({ ...evidence, serverModelSlug: 'gpt-5-5-mini' }).verdict).toBe('mismatch');
     expect(createTurn({ ...evidence, responseModelSlug: 'gpt-5-5-mini' }).verdict).toBe('conflict');
     expect(createTurn({ ...evidence, serverModelSlug: 'gpt-5-6-auto-thinking' }).verdict).toBe('auto_reasoning');
-    const suspected = createTurn(evidence);
-    expect(mergeTurn(suspected, {
+    const matched = createTurn(evidence);
+    expect(mergeTurn(matched, {
       captureId: request.captureId, source: 'page_websocket', captureMode: 'live', phase: 'completed',
       observedAt: '2026-08-11T01:00:02.000Z', resolvedModelSlug: 'gpt-5-6-pro'
     }).verdict).toBe('normal');
@@ -130,5 +130,31 @@ describe('route turn correlation', () => {
     });
     expect(turns).toHaveLength(2);
     expect(turns.find((turn) => turn.captureId === 'capture-2')?.durationMs).toBeNull();
+  });
+});
+
+describe('reroute rule: resolved_model_slug first, then server_ste_metadata', () => {
+  const live = { captureId: 'rule-live', source: 'page_fetch' as const, captureMode: 'live' as const,
+    phase: 'completed' as const, observedAt: '2026-12-07T00:00:00.000Z', requestedModel: 'gpt-6-pro' };
+  const reload = { captureId: 'rule-reload', source: 'conversation_record' as const, captureMode: 'reload' as const,
+    phase: 'completed' as const, observedAt: '2026-12-07T00:00:00.000Z', responseModelSlug: 'gpt-6-pro' };
+  it('live: resolved_model_slug decides over server_ste_metadata and the label', () => {
+    expect(createTurn({ ...live, resolvedModelSlug: 'gpt-6-mini', serverModelSlug: 'gpt-6-pro', responseModelSlug: 'gpt-6-pro' }))
+      .toMatchObject({ verdict: 'mismatch', routeModel: 'gpt-6-mini', routeModelSources: ['resolved_model_slug'] });
+    expect(createTurn({ ...live, resolvedModelSlug: 'gpt-6-pro', serverModelSlug: 'gpt-6-pro' }).verdict).toBe('normal');
+  });
+  it('live: without resolved_model_slug, server_ste_metadata decides', () => {
+    expect(createTurn({ ...live, serverModelSlug: 'gpt-6-mini' })).toMatchObject({ verdict: 'mismatch', routeModel: 'gpt-6-mini' });
+    expect(createTurn({ ...live, serverModelSlug: 'gpt-6-pro' })).toMatchObject({ verdict: 'normal',
+      routeModelSources: ['server_ste_metadata.model_slug'] });
+  });
+  it('reload: a kept resolved_model_slug is judged against the answer label', () => {
+    expect(createTurn({ ...reload, resolvedModelSlug: 'gpt-6-mini' }))
+      .toMatchObject({ verdict: 'mismatch', routeModel: 'gpt-6-mini', modelLabel: 'gpt-6-pro' });
+    expect(createTurn({ ...reload, responseModelSlug: 'gpt-5-6-pro', resolvedModelSlug: 'gpt-5-6-pro' }))
+      .toMatchObject({ verdict: 'normal', routeModel: 'gpt-5-6-pro', routeModelSources: ['resolved_model_slug'] });
+  });
+  it('reload: without resolved_model_slug the label alone is no verdict', () => {
+    expect(createTurn(reload)).toMatchObject({ verdict: 'unknown', routeModelSources: ['assistant.metadata.model_slug'] });
   });
 });

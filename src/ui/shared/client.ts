@@ -2,6 +2,23 @@ import type { CaptureMode, InspectorState, PowReading, RouteTurn, RouteVerdict, 
 import { latestInContext } from '../../core/capture-context';
 import type { RuntimeRequest, RuntimeResponse } from '../../shared/messages';
 import { t } from './i18n';
+import { formatTime, hasServerRoute, normalResultKey, unknownResultKey } from './overlay';
+import { linkedLiveResult } from '../../core/live-results';
+export { linkedLiveResult };
+
+export function displayedVerdict(turn: RouteTurn): RouteVerdict {
+  return linkedLiveResult(turn)?.verdict ?? turn.verdict;
+}
+
+export function turnTone(turn: RouteTurn | null): string {
+  return verdictTone(turn ? displayedVerdict(turn) : 'unknown');
+}
+
+/** Route model to show in lists: the linked live route for a linked reload. */
+export function displayedRouteModel(turn: RouteTurn): string | null {
+  const linked = linkedLiveResult(turn);
+  return linked ? linked.routeModel : turn.routeModel;
+}
 
 export async function send(request: RuntimeRequest): Promise<RuntimeResponse> {
   try {
@@ -50,15 +67,14 @@ export function modelLabel(model: string | null, language: UiLanguage): string {
     .replace(/-sol$/i, ' Sol');
 }
 
-export function verdictLabel(verdict: RouteVerdict, language: UiLanguage): string {
+export function verdictLabel(verdict: RouteVerdict, language: UiLanguage, routeModelSources: readonly string[] = ['resolved_model_slug']): string {
   return {
-    normal: t(language, 'result.normal'),
+    normal: t(language, normalResultKey(routeModelSources)),
     image_generation: t(language, 'result.imageGeneration'),
     deep_research: t(language, 'result.deepResearch'),
     mismatch: t(language, 'result.mismatch'),
     conflict: t(language, 'result.routeConflict'),
     auto_reasoning: t(language, 'result.autoReasoning'),
-    suspected_downgrade: t(language, 'result.suspectedDowngrade'),
     work_unverifiable: t(language, 'result.workUnverifiable'),
     unknown: t(language, 'result.unknown')
   }[verdict];
@@ -67,7 +83,6 @@ export function verdictLabel(verdict: RouteVerdict, language: UiLanguage): strin
 export function verdictTone(verdict: RouteVerdict): string {
   if (verdict === 'image_generation' || verdict === 'deep_research') return 'task';
   if (verdict === 'auto_reasoning') return 'auto';
-  if (verdict === 'suspected_downgrade') return 'suspect';
   if (verdict === 'work_unverifiable') return 'neutral';
   if (verdict === 'normal') return 'signal';
   if (verdict === 'mismatch' || verdict === 'conflict') return 'danger';
@@ -76,18 +91,16 @@ export function verdictTone(verdict: RouteVerdict): string {
 
 export function turnResultLabel(turn: RouteTurn | null, language: UiLanguage): string {
   if (!turn) return t(language, 'result.waiting');
-  if (turn.verdict === 'unknown') {
-    if (turn.routeModel) return t(language, 'result.routeRead');
-    if (turn.modelLabel || turn.modelLabelConflict) return t(language, 'result.labelOnly');
-    return turn.phase === 'completed' || turn.phase === 'failed'
-      ? t(language, 'result.routeMissing')
-      : t(language, 'result.capturing');
-  }
-  return verdictLabel(turn.verdict, language);
+  const linked = linkedLiveResult(turn);
+  if (linked) return t(language, 'result.fromLive', { result: verdictLabel(linked.verdict, language, linked.routeModelSources) });
+  if (turn.verdict === 'unknown') return t(language, unknownResultKey(turn));
+  return verdictLabel(turn.verdict, language, turn.routeModelSources);
 }
 
 export function requestedModelLabel(turn: RouteTurn | null, language: UiLanguage): string {
   if (turn?.requestedModel) return modelLabel(turn.requestedModel, language);
+  const linked = linkedLiveResult(turn);
+  if (linked?.requestedModel) return modelLabel(linked.requestedModel, language);
   return turn?.captureMode === 'reload' ? t(language, 'value.reloadNoRequest') : t(language, 'value.unresolved');
 }
 
@@ -95,7 +108,15 @@ export function captureModeLabel(mode: CaptureMode, language: UiLanguage): strin
   return mode === 'live' ? t(language, 'mode.live') : t(language, 'mode.reload');
 }
 
+/** In lists, a linked reload's source is the live one and says so; the reload itself never read it. */
 export function routeSourcesLabel(turn: RouteTurn | null, language: UiLanguage): string {
+  const linked = linkedLiveResult(turn);
+  if (linked) return t(language, 'result.fromLive', { result: linked.routeModelSources.join(' + ') });
+  return recordRouteSourcesLabel(turn, language);
+}
+
+/** The route fields this record itself read. */
+export function recordRouteSourcesLabel(turn: RouteTurn | null, language: UiLanguage): string {
   return turn?.routeModelSources.join(' + ') || t(language, 'value.noRouteField');
 }
 
@@ -109,6 +130,17 @@ export function modelLabelSourcesLabel(turn: RouteTurn | null, language: UiLangu
 }
 
 export function assessmentReasons(turn: RouteTurn, language: UiLanguage): string[] {
+  const linked = linkedLiveResult(turn);
+  if (linked) {
+    const reasons = [t(language, 'reason.fromLive', { time: formatTime(linked.startedAt, language) })];
+    if (linked.requestedModel) reasons.push(t(language, 'reason.requested', { model: linked.requestedModel }));
+    for (const source of linked.routeModelSources) {
+      if (linked.routeModel) reasons.push(t(language, 'reason.routeField', { source, model: linked.routeModel }));
+    }
+    reasons.push(t(language, linked.verdict === 'mismatch' ? 'reason.mismatch' : linked.verdict === 'normal' ? 'reason.match'
+      : linked.verdict === 'conflict' ? 'reason.routeConflict' : 'reason.autoReasoning', { model: linked.routeModel ?? '' }));
+    return reasons;
+  }
   const reasons: string[] = [];
   if (turn.requestedModel) reasons.push(t(language, 'reason.requested', { model: turn.requestedModel }));
   const routeValues = {
@@ -143,10 +175,6 @@ export function assessmentReasons(turn: RouteTurn, language: UiLanguage): string
       : t(language, 'reason.autoReasoning', { model: turn.routeModel ?? '' }));
     return reasons;
   }
-  if (turn.verdict === 'suspected_downgrade') {
-    reasons.push(t(language, 'reason.suspectedDowngrade'));
-    return reasons;
-  }
   if (turn.verdict === 'work_unverifiable') {
     reasons.push(t(language, 'reason.workUnverifiable'));
     return reasons;
@@ -159,7 +187,20 @@ export function assessmentReasons(turn: RouteTurn, language: UiLanguage): string
     return reasons;
   }
   if (!turn.routeModel) {
-    reasons.push(t(language, turn.modelLabel ? 'reason.labelOnly' : 'reason.noRoute'));
+    reasons.push(t(language, !turn.modelLabel ? 'reason.noRoute' : turn.captureMode === 'reload' ? 'reason.reloadLabelOnly' : 'reason.labelOnly'));
+    return reasons;
+  }
+  if (turn.verdict === 'unknown' && !hasServerRoute(turn)) {
+    reasons.push(t(language, turn.captureMode === 'reload' ? 'reason.reloadLabelOnly' : turn.requestedModel ? 'reason.labelOnly' : 'reason.noRequest'));
+    return reasons;
+  }
+  const resolved = turn.routeModelSources.includes('resolved_model_slug');
+  if (turn.captureMode === 'reload' && resolved && (turn.verdict === 'normal' || turn.verdict === 'mismatch')) {
+    reasons.push(t(language, turn.verdict === 'normal' ? 'reason.reloadMatch' : 'reason.reloadMismatch'));
+    return reasons;
+  }
+  if (turn.verdict === 'normal' && !resolved) {
+    reasons.push(t(language, 'reason.noRerouteField'));
     return reasons;
   }
   reasons.push(t(language, turn.verdict === 'normal' ? 'reason.match' : turn.verdict === 'mismatch' ? 'reason.mismatch' : 'reason.noRequest'));
@@ -175,12 +216,7 @@ export function latestPowForTab(state: InspectorState, tabId?: number): PowReadi
   return state.powReadings.find((reading) => reading.tabId === tabId) ?? null;
 }
 
-export function formatTime(value: string | null, language: UiLanguage): string {
-  if (!value) return '—';
-  return new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-  }).format(new Date(value));
-}
+export { formatTime };
 
 export function formatDuration(value: number | null): string {
   if (value === null) return '—';

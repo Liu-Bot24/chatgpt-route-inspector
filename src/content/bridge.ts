@@ -1,12 +1,12 @@
 import type { CaptureContext, CaptureMode, InspectorState, RouteTurn, UiLanguage } from '../core/types';
 import { hasResponseEvidence, latestInContext, newerContext, normalizeCaptureContext } from '../core/capture-context';
 import { conversationIdFromPathname } from '../core/chatgpt-path';
+import { linkedLiveResult } from '../core/live-results';
 import { isStaleState } from '../core/state';
 import { isPageBridgeEnvelope, type RuntimeRequest, type RuntimeResponse } from '../shared/messages';
 import { AUTHOR_LINK, AUTHOR_TEXT } from '../ui/shared/branding';
 import { t } from '../ui/shared/i18n';
-import { overlayPrimaryRouteText, overlayRouteText, overlayVerdictCopy } from '../ui/shared/overlay';
-import { bindSuspectedDowngradeHint, currentSuspectedDowngradeHint, suspectedDowngradeHintStyles } from '../ui/shared/suspected-downgrade-hint';
+import { formatTime, overlayPrimaryRouteText, overlayRouteText, overlayVerdictCopy } from '../ui/shared/overlay';
 import { workModeHintMarkup, workModeHintStyles } from '../ui/shared/work-mode-hint';
 
 let state: InspectorState | null = null;
@@ -310,23 +310,35 @@ function render(): void {
   const overlayMode = state.settings.overlayMode ?? (state.settings.overlayMinimized ? 'compact' : 'full');
   const turn = currentTurn();
   const pow = currentPowReading();
-  const signature = JSON.stringify([language, mode, overlayMode,
+  // Saved conversations do not keep the reroute field: a reload shows the live verdict of the same answer.
+  const linked = linkedLiveResult(turn);
+  const signature = JSON.stringify([language, mode, overlayMode, linked && [linked.captureId, linked.verdict, linked.requestedModel, linked.routeModel],
     turn && [turn.phase, turn.verdict, turn.requestedModel, turn.routeModel, turn.modelLabel, turn.modelLabelConflict, turn.researchReportModel,
       turn.routeModelSources, turn.modelLabelSources, turn.sources], pow?.rawHex, pow?.decimal]);
   if (signature === renderedSignature) return;
   renderedSignature = signature;
-  const copy = overlayVerdictCopy(turn, mode, language);
-  const statusMarkup = turn?.verdict === 'suspected_downgrade'
-    ? currentSuspectedDowngradeHint(language)
-    : turn?.verdict === 'work_unverifiable'
-      ? workModeHintMarkup(language)
+  const ownCopy = overlayVerdictCopy(turn, mode, language);
+  const linkedCopy = linked && turn ? overlayVerdictCopy({ ...turn, captureMode: 'live', verdict: linked.verdict, routeModelSources: linked.routeModelSources }, 'live', language) : null;
+  // A reload linked to its own live record shows the live verdict, marked live in the status, hint and labels:
+  // the reload itself did not read those fields.
+  const copy = linkedCopy && linked ? { ...linkedCopy, label: t(language, 'live.mismatch') } : ownCopy;
+  const statusMarkup = turn?.verdict === 'work_unverifiable'
+    ? workModeHintMarkup(language)
     : `<span class="status">${escapeHtml(copy.label)}</span>`;
-  const routeModel = overlayRouteText(turn, language);
+  const routeModel = linked ? linked.routeModel ?? '—' : overlayRouteText(turn, language);
   const routeModelMarkup = turn?.taskKind === 'deep_research'
     ? [overlayPrimaryRouteText(turn, language) ?? '—', turn.researchReportModel ?? '—'].map(model => `<span class="route-stage">${escapeHtml(model)}</span>`).join(' / ')
     : escapeHtml(routeModel);
-  const hint = t(language, mode === 'live' ? 'overlay.liveHint' : 'overlay.reloadHint');
-  const requestedModel = turn?.requestedModel ?? (mode === 'reload' && turn ? t(language, 'value.reloadNoRequest') : null);
+  const hint = linked
+    ? t(language, 'overlay.fromLiveHint', { time: formatTime(linked.startedAt, language) })
+    : t(language, mode === 'live' ? 'overlay.liveHint' : 'overlay.reloadHint');
+  const requestedLabel = t(language, linked ? 'field.liveRequested' : 'field.requested');
+  const routeLabel = t(language, linked ? 'field.liveResponseRoute' : 'field.responseRoute');
+  const sourceRows = linked
+    ? `<span>${escapeHtml(t(language, 'field.liveRoute'))}</span><code>${escapeHtml(linked.routeModelSources.join(' + '))}</code>
+          <span>${escapeHtml(t(language, 'field.reloadRoute'))}</span><code>${escapeHtml(routeSource(turn, language))}</code>`
+    : `<span>${escapeHtml(t(language, 'field.route'))}</span><code>${escapeHtml(routeSource(turn, language))}</code>`;
+  const requestedModel = turn?.requestedModel ?? linked?.requestedModel ?? (mode === 'reload' && turn ? t(language, 'value.reloadNoRequest') : null);
   const powRaw = pow?.rawHex ?? t(language, 'pow.notCaptured');
   const powDecimal = pow?.decimal ?? '—';
   const powInline = pow
@@ -334,7 +346,6 @@ function render(): void {
     : t(language, 'pow.notCaptured');
   const styles = `
     <style>
-      ${suspectedDowngradeHintStyles}
       ${workModeHintStyles}
       :host{all:initial}*{box-sizing:border-box}.probe{position:fixed;right:18px;bottom:18px;z-index:2147483647;width:356px;color:#f3f5ec;background:#10130f;border:1px solid #404a3b;box-shadow:0 24px 64px rgba(0,0,0,.42);font-family:"Bahnschrift","Avenir Next Condensed",sans-serif}.head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 11px;border-bottom:1px solid #30372d}.brand{display:flex;align-items:center;gap:8px;min-width:0}.brand-copy{display:grid;gap:2px;min-width:0}.brand-line{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 7px}.radar{width:17px;height:17px;border:1px solid #697461;border-radius:50%;position:relative;flex:0 0 auto}.radar:after{content:"";position:absolute;inset:5px;border-radius:50%;background:#a9f04d;box-shadow:0 0 12px #a9f04d}.title{font:700 11px/1.1 "Cascadia Mono",monospace;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}.author{color:#75c5d8;font:700 8px/1.1 "Bahnschrift",sans-serif;text-decoration:none;text-underline-offset:2px;white-space:nowrap}.author:hover{text-decoration:underline}.head-tools{display:flex;align-items:center;gap:8px}.status{max-width:130px;text-align:right;font:10px/1.25 "Cascadia Mono",monospace;color:${copy.tone === 'normal' ? '#a9f04d' : copy.tone === 'danger' ? '#f07868' : '#efb55d'}}.icon-button{position:relative;display:grid;place-items:center;width:24px;height:22px;border:1px solid #404a3b;background:#171b16;color:#dfe4d8;cursor:pointer;font:700 14px/1 "Cascadia Mono",monospace}.icon-button:hover{border-color:#a9f04d;color:#a9f04d}.icon-button:after{content:attr(data-tooltip);position:absolute;top:calc(100% + 6px);right:-1px;z-index:2;width:max-content;padding:5px 7px;border:1px solid #aaa;background:#f1f1f1;box-shadow:0 2px 5px rgba(0,0,0,.22);color:#222;font:13px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;white-space:nowrap;pointer-events:none;opacity:0;visibility:hidden;transform:translateY(-2px);transition:opacity .08s ease,transform .08s ease}.icon-button:hover:after,.icon-button:focus-visible:after{opacity:1;visibility:visible;transform:translateY(0);transition-delay:.1s}.body{padding:12px}.modes{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:9px}.modes button{border:1px solid #30372d;background:#121612;color:#899382;padding:7px 6px;cursor:pointer;font:9px "Cascadia Mono",monospace}.modes button.active{border-color:#a9f04d;color:#a9f04d;background:rgba(169,240,77,.08);box-shadow:inset 3px 0 #a9f04d}.hint{margin:0 1px 9px;color:#899382;font:9px/1.4 "Cascadia Mono",monospace}.route{display:grid;grid-template-columns:1fr 24px 1fr;align-items:center;gap:6px;height:64px;padding:11px;background:#171b16;border:1px solid #30372d}.model small{display:block;color:#899382;font:8px "Cascadia Mono",monospace;text-transform:uppercase;letter-spacing:.1em}.model b{display:block;height:18px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:18px;white-space:nowrap}.arrow{text-align:center;color:#697461}.meta{display:grid;grid-template-columns:70px minmax(0,1fr);gap:5px 8px;margin-top:9px;color:#899382;font:8px/1.4 "Cascadia Mono",monospace}.meta code{color:#75c5d8;overflow-wrap:anywhere}.full-pow{display:grid;grid-template-columns:70px minmax(0,1fr);gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid #30372d;color:#899382;font:8px/1.4 "Cascadia Mono",monospace}.full-pow code{color:#75c5d8;overflow-wrap:anywhere}.actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}.actions button{border:1px solid #404a3b;background:#171b16;color:#dfe4d8;padding:7px;cursor:pointer;font:9px "Cascadia Mono",monospace}.actions button:hover{border-color:#a9f04d}.actions .hide{color:#efb55d;border-color:rgba(239,181,93,.55)}.danger .route{border-color:rgba(240,120,104,.65);box-shadow:inset 3px 0 #f07868}.normal .route{border-color:rgba(169,240,77,.45);box-shadow:inset 3px 0 #a9f04d}.compact{width:420px}.compact-hit{display:block;width:100%;padding:10px;border:0;background:#10130f;color:inherit;text-align:left;cursor:pointer}.compact-hit:hover{background:#141914}.compact-hit:focus-visible{outline:2px solid #a9f04d;outline-offset:-3px}.compact .route{padding:8px 10px}.compact .model b{font-size:13px}.compact-pow{display:flex;align-items:center;gap:10px;margin-top:7px;padding:8px 10px;border:1px solid #30372d;background:#121612;color:#899382;font:8px/1.2 "Cascadia Mono",monospace;text-transform:uppercase;letter-spacing:.06em}.compact-pow code{min-width:0;overflow:hidden;color:#75c5d8;font:12px/1.2 "Cascadia Mono",monospace;text-overflow:ellipsis;white-space:nowrap;text-transform:none;letter-spacing:normal}.pow-divider{color:#566151;font:12px/1 "Cascadia Mono",monospace}@media(max-width:560px){.probe{right:8px;bottom:8px;max-width:calc(100vw - 16px)}}
       /* One shared scale for the full overlay and compact strip. */
@@ -418,9 +429,6 @@ function render(): void {
       .mini.task,.mini-docked.task{--mini-accent:#c4a7ff}
       .auto .route{border-color:rgba(117,197,216,.5);box-shadow:inset 3px 0 #75c5d8}
       .mini.auto,.mini-docked.auto{--mini-accent:#75c5d8}
-      .suspect .status{color:#f4e45e}
-      .suspect .route{border-color:rgba(244,228,94,.55);box-shadow:inset 3px 0 #f4e45e}
-      .mini.suspect,.mini-docked.suspect{--mini-accent:#f4e45e}
       .neutral .status{color:#f3f5ec}
       .neutral .route{border-color:rgba(243,245,236,.5);box-shadow:inset 3px 0 #f3f5ec}
       .mini.neutral,.mini-docked.neutral{--mini-accent:#f3f5ec}
@@ -440,7 +448,7 @@ function render(): void {
     </style>
     `;
   const overlayLanguage = language === 'zh' ? 'zh-CN' : 'en';
-  const compactOverlay = `${styles}<section class="probe compact ${copy.tone}" lang="${overlayLanguage}"><button id="expand" class="compact-hit" type="button" aria-label="${escapeHtml(t(language, 'overlay.expand'))}"><div class="route"><div class="model"><small>${escapeHtml(t(language, 'field.requested'))}</small><b>${escapeHtml(requestedModel)}</b></div><div class="arrow">→</div><div class="model response-model"><small>${escapeHtml(t(language, 'field.responseRoute'))}</small><b>${routeModelMarkup}</b></div></div><div class="compact-pow"><span>${escapeHtml(t(language, 'pow.inline'))}</span><code>${escapeHtml(powRaw)}</code><span class="pow-divider">|</span><code>${escapeHtml(powDecimal)}</code></div></button></section>`;
+  const compactOverlay = `${styles}<section class="probe compact ${copy.tone}" lang="${overlayLanguage}"><button id="expand" class="compact-hit" type="button" aria-label="${escapeHtml(t(language, 'overlay.expand'))}"><div class="route"><div class="model"><small>${escapeHtml(requestedLabel)}</small><b>${escapeHtml(requestedModel)}</b></div><div class="arrow">→</div><div class="model response-model"><small>${escapeHtml(routeLabel)}</small><b>${routeModelMarkup}</b></div></div><div class="compact-pow"><span>${escapeHtml(t(language, 'pow.inline'))}</span><code>${escapeHtml(powRaw)}</code><span class="pow-divider">|</span><code>${escapeHtml(powDecimal)}</code></div></button></section>`;
   const miniOverlay = `${styles}<section class="probe mini ${copy.tone}" lang="${overlayLanguage}"><button id="mini-dock" class="mini-dock-hit" type="button" aria-label="${escapeHtml(t(language, 'overlay.dock'))}"></button><button id="expand" class="mini-hit" type="button" aria-label="${escapeHtml(t(language, 'overlay.expand'))}"><code class="mini-value mini-route-value">${escapeHtml(routeModel)}</code><span class="mini-divider" aria-hidden="true"></span><code class="mini-value">${escapeHtml(powDecimal)}</code></button></section>`;
   const dockedOverlay = `${styles}<section class="probe mini-docked ${copy.tone}" lang="${overlayLanguage}"><button id="mini-undock" class="mini-undock-hit" type="button" aria-label="${escapeHtml(t(language, 'overlay.undock'))}"></button></section>`;
   const fullOverlay = `${styles}
@@ -452,10 +460,10 @@ function render(): void {
       <div class="body">
         <div class="modes"><button id="mode-live" class="${mode === 'live' ? 'active' : ''}">${escapeHtml(t(language, 'mode.live'))}</button><button id="mode-reload" class="${mode === 'reload' ? 'active' : ''}">${escapeHtml(t(language, 'mode.reload'))}</button></div>
         <p class="hint">${escapeHtml(hint)}</p>
-        <div class="route"><div class="model"><small>${escapeHtml(t(language, 'field.requested'))}</small><b>${escapeHtml(requestedModel)}</b></div><div class="arrow">→</div><div class="model response-model"><small>${escapeHtml(t(language, 'field.responseRoute'))}</small><b>${routeModelMarkup}</b></div></div>
+        <div class="route"><div class="model"><small>${escapeHtml(requestedLabel)}</small><b>${escapeHtml(requestedModel)}</b></div><div class="arrow">→</div><div class="model response-model"><small>${escapeHtml(routeLabel)}</small><b>${routeModelMarkup}</b></div></div>
         <div class="meta">
           <span>${escapeHtml(t(language, 'field.mode'))}</span><code>${escapeHtml(modeLabel(mode, language))}</code>
-          <span>${escapeHtml(t(language, 'field.route'))}</span><code>${escapeHtml(routeSource(turn, language))}</code>
+          ${sourceRows}
           <span>${escapeHtml(t(language, 'field.label'))}</span><code>${escapeHtml(labelValue(turn, language))}</code>
           <span>${escapeHtml(t(language, 'field.labelSource'))}</span><code>${escapeHtml(labelSource(turn, language))}</code>
           <span>${escapeHtml(t(language, 'field.adapter'))}</span><code>${escapeHtml(turn?.sources.join('+') ?? null)}</code>
@@ -466,7 +474,6 @@ function render(): void {
     </section>`;
   root.innerHTML = overlayMode === 'docked' ? dockedOverlay : overlayMode === 'mini' ? miniOverlay : overlayMode === 'compact' ? compactOverlay : fullOverlay;
   root.getElementById('mode-live')?.addEventListener('click', () => void updateSettings({ captureMode: 'live' }));
-  bindSuspectedDowngradeHint(root);
   root.getElementById('mode-reload')?.addEventListener('click', () => void updateSettings({ captureMode: 'reload' }));
   root.getElementById('compact')?.addEventListener('click', () => void updateSettings({ overlayMode: 'compact', overlayMinimized: true, captureMode: 'live' }));
   root.getElementById('mini')?.addEventListener('click', () => void updateSettings({ overlayMode: 'mini', overlayMinimized: true, captureMode: 'live' }));
@@ -523,9 +530,13 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
   }).catch(() => undefined).finally(() => { waitingObservations--; });
 });
 
-chrome.runtime.onMessage.addListener((message: unknown) => {
+chrome.runtime.onMessage.addListener((message: unknown, _sender: unknown, sendResponse?: (response: RuntimeResponse) => void) => {
   if (!message || typeof message !== 'object') return;
   const record = message as Record<string, unknown>;
+  if (record.type === 'route:bridge-ping') {
+    sendResponse?.({ ok: true });
+    return;
+  }
   if (record.type !== 'route:state-changed' || !record.state) return;
   const next = record.state as InspectorState;
   acceptState(next);

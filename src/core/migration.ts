@@ -1,14 +1,10 @@
+import { asRecord } from './value';
 import { normalizeObservation } from './observation';
 import { createTurn } from './turns';
+import { normalizeLiveResult } from './live-results';
 import type { CaptureMode, CaptureSource, RouteTurn } from './types';
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
 
 function sourcesFrom(record: UnknownRecord): CaptureSource[] {
   const allowed = new Set<CaptureSource>(['page_fetch', 'page_websocket', 'conversation_record', 'assistant_dom']);
@@ -36,5 +32,6 @@ export function migrateStoredTurn(value: unknown): RouteTurn | null {
   const observation = normalizeObservation({ ...record, source, captureMode });
   if (!observation) return null;
   const turn = createTurn(observation);
-  return { ...turn, sources: sources.length > 0 ? sources : [source] };
+  const liveResult = captureMode === 'reload' ? normalizeLiveResult(record.liveResult) : null;
+  return { ...turn, sources: sources.length > 0 ? sources : [source], ...(liveResult ? { liveResult } : {}) };
 }

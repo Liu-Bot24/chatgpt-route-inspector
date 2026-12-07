@@ -1,6 +1,7 @@
 import { assessRoute } from './assessment';
 import { normalizeUsageQuota } from './usage-quota';
 import {
+  EMPTY_QUOTA_FIELDS,
   EMPTY_ROUTE_FIELDS,
   ROUTE_SCHEMA,
   ROUTE_SCHEMA_VERSION,
@@ -16,41 +17,24 @@ function duration(startedAt: string, completedAt: string | null): number | null 
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function fieldsFromObservation(observation: RouteObservation) {
-  return {
-    ...EMPTY_ROUTE_FIELDS,
-    ...normalizeUsageQuota(observation),
-    taskKind: observation.taskKind ?? null,
-    researchReportModel: observation.researchReportModel ?? null,
-    researchWidgetId: observation.researchWidgetId ?? null,
-    researchMessageId: observation.researchMessageId ?? null,
-    requestedModel: observation.requestedModel ?? null,
-    responseModelSlug: observation.responseModelSlug ?? null,
-    defaultModelSlug: observation.defaultModelSlug ?? null,
-    resolvedModelSlug: observation.resolvedModelSlug ?? null,
-    serverModelSlug: observation.serverModelSlug ?? null,
-    domModelSlug: observation.domModelSlug ?? null,
-    thinkingEffort: observation.thinkingEffort ?? null,
-    planType: observation.planType ?? null,
-    requestId: observation.requestId ?? null,
-    conversationId: observation.conversationId ?? null,
-    conversationMode: observation.conversationMode ?? null,
-    selectedSourcesCount: observation.selectedSourcesCount ?? null,
-    toolInvoked: observation.toolInvoked ?? null,
-    toolName: observation.toolName ?? null,
-    isSearch: observation.isSearch ?? null,
-    hadImage: observation.hadImage ?? null,
-    fastConvo: observation.fastConvo ?? null
-  };
+const taskFieldKeys: Array<keyof RouteFields> = ['taskKind', 'researchReportModel', 'researchWidgetId', 'researchMessageId'];
+const quotaFieldKeys = Object.keys(EMPTY_QUOTA_FIELDS) as Array<keyof RouteFields>;
+const otherFieldKeys = (Object.keys(EMPTY_ROUTE_FIELDS) as Array<keyof RouteFields>)
+  .filter(key => !Object.hasOwn(EMPTY_QUOTA_FIELDS, key) && !taskFieldKeys.includes(key));
+const observationKeys = [...taskFieldKeys, ...otherFieldKeys];
+const mergeKeys = [...taskFieldKeys, ...quotaFieldKeys, ...otherFieldKeys];
+
+function fieldsFromObservation(observation: Partial<RouteFields>): RouteFields {
+  const fields: RouteFields = { ...EMPTY_ROUTE_FIELDS, ...normalizeUsageQuota(observation) };
+  observationKeys.forEach(<K extends keyof RouteFields>(key: K) => {
+    const value = observation[key];
+    if (value !== undefined) fields[key] = value;
+  });
+  return fields;
 }
 
-function assessTurn(
-  fields: RouteFields,
-  captureMode: RouteObservation['captureMode'],
-  phase: RouteObservation['phase'],
-  sources: RouteObservation['source'][]
-): RouteAssessment {
-  const assessment = assessRoute(fields);
+function assessTurn(fields: RouteFields, phase: RouteObservation['phase'], captureMode: RouteObservation['captureMode']): RouteAssessment {
+  const assessment = assessRoute(fields, { labelAsRequest: captureMode === 'reload' });
   // No verified Work-specific conversation_mode.kind is available in captures yet.
   // The model slug's -wm suffix is the explicit Work signal; it also covers reload
   // records, where the assistant metadata label can be the only available field.
@@ -63,20 +47,10 @@ function assessTurn(
       reasons: ['检测到 -wm Work 模型；网页版 Work 模式的响应字段不足以判断降级，请按 Codex 排查']
     };
   }
-  // This is a limited-sample signal about completed network responses, not a route mismatch.
-  // Preserve explicit conflicts, mismatches and auto-reasoning over the weaker signal.
-  const hasNetworkResponse = captureMode === 'live'
-    ? sources.some((source) => source === 'page_fetch' || source === 'page_websocket')
-    : sources.includes('conversation_record');
-  const hasResponseModelEvidence = Boolean(fields.serverModelSlug?.trim() || fields.responseModelSlug?.trim());
-  if (phase !== 'completed' || !hasNetworkResponse || !hasResponseModelEvidence ||
-      fields.resolvedModelSlug?.trim() ||
-      (assessment.verdict !== 'normal' && assessment.verdict !== 'unknown')) return assessment;
-  return {
-    ...assessment,
-    verdict: 'suspected_downgrade',
-    reasons: [...assessment.reasons, '已完成的响应缺少 resolved_model_slug；有限样本提示可能发生降级']
-  };
+  // A missing resolved_model_slug is not a verdict: in 2026-11/12 records it is absent on many
+  // turns whose server route matches the request and present on others, and the earlier rule
+  // rested on a self-reported poll.
+  return assessment;
 }
 
 export function createTurn(observation: RouteObservation): RouteTurn {
@@ -99,8 +73,9 @@ export function createTurn(observation: RouteObservation): RouteTurn {
     completedAt,
     durationMs: duration(startedAt, completedAt),
     errorCode: observation.errorCode ?? null,
+    ...(observation.rawFieldCount ? { rawFieldCount: observation.rawFieldCount } : {}),
     ...fields,
-    ...assessTurn(fields, observation.captureMode, observation.phase, [observation.source])
+    ...assessTurn(fields, observation.phase, observation.captureMode)
   };
 }
 
@@ -119,42 +94,19 @@ export function mergeTurn(turn: RouteTurn, observation: RouteObservation): Route
   const stale = Date.parse(observation.observedAt) < Date.parse(turn.observedAt);
   const pick = <T>(current: T | null, incoming: T | null): T | null =>
     stale ? current ?? incoming : incoming ?? current;
-  const incoming = fieldsFromObservation(observation);
-  const fields = {
-    taskKind: pick(turn.taskKind, incoming.taskKind),
-    researchReportModel: pick(turn.researchReportModel, incoming.researchReportModel),
-    researchWidgetId: pick(turn.researchWidgetId, incoming.researchWidgetId),
-    researchMessageId: pick(turn.researchMessageId, incoming.researchMessageId),
-    deepResearchRemaining: pick(turn.deepResearchRemaining, incoming.deepResearchRemaining),
-    deepResearchResetAt: pick(turn.deepResearchResetAt, incoming.deepResearchResetAt),
-    imageGenRemaining: pick(turn.imageGenRemaining, incoming.imageGenRemaining),
-    imageGenResetAt: pick(turn.imageGenResetAt, incoming.imageGenResetAt),
-    quotaObservedAt: pick(turn.quotaObservedAt, incoming.quotaObservedAt),
-    requestedModel: pick(turn.requestedModel, incoming.requestedModel),
-    responseModelSlug: pick(turn.responseModelSlug, incoming.responseModelSlug),
-    defaultModelSlug: pick(turn.defaultModelSlug, incoming.defaultModelSlug),
-    resolvedModelSlug: pick(turn.resolvedModelSlug, incoming.resolvedModelSlug),
-    serverModelSlug: pick(turn.serverModelSlug, incoming.serverModelSlug),
-    domModelSlug: pick(turn.domModelSlug, incoming.domModelSlug),
-    thinkingEffort: pick(turn.thinkingEffort, incoming.thinkingEffort),
-    planType: pick(turn.planType, incoming.planType),
-    requestId: pick(turn.requestId, incoming.requestId),
-    conversationId: pick(turn.conversationId, incoming.conversationId),
-    conversationMode: pick(turn.conversationMode, incoming.conversationMode),
-    selectedSourcesCount: pick(turn.selectedSourcesCount, incoming.selectedSourcesCount),
-    toolInvoked: pick(turn.toolInvoked, incoming.toolInvoked),
-    toolName: pick(turn.toolName, incoming.toolName),
-    isSearch: pick(turn.isSearch, incoming.isSearch),
-    hadImage: pick(turn.hadImage, incoming.hadImage),
-    fastConvo: pick(turn.fastConvo, incoming.fastConvo)
-  };
+  const fields = fieldsFromObservation(observation);
+  mergeKeys.forEach(<K extends keyof RouteFields>(key: K) => {
+    fields[key] = pick(turn[key], fields[key]);
+  });
   const completedAt = pick(turn.completedAt, observation.completedAt ?? null);
   const phase = stale ? turn.phase : monotonicPhase(turn.phase, observation.phase);
   const sources = [...new Set([...turn.sources, observation.source])];
+  const rawFieldCount = observation.rawFieldCount ?? turn.rawFieldCount;
   return {
     ...turn,
+    ...(rawFieldCount ? { rawFieldCount } : {}),
     ...fields,
-    ...assessTurn(fields, observation.captureMode, phase, sources),
+    ...assessTurn(fields, phase, observation.captureMode),
     sources,
     captureMode: observation.captureMode,
     phase,

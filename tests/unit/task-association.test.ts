@@ -68,12 +68,12 @@ describe('real image task association', () => {
     expect(createTurn({ ...observation, ...fields, captureMode: 'reload', source: 'conversation_record' }))
       .toMatchObject({ verdict: 'image_generation', routeModel: 'gpt-5-4-auto-thinking' });
   });
-  it('does not select one of two contradictory explicit route fields for an image task', () => {
+  it('takes resolved_model_slug over a different server_ste value for an image task', () => {
     const tool = message('image', 'input');
     Object.assign(tool.metadata, { resolved_model_slug: 'image-execution-model' });
     const fields = parseResponseValue({ message: tool })[0]!;
     const turn = createTurn({ ...base, ...fields, serverModelSlug: 'chat-model' });
-    expect(turn).toMatchObject({ verdict: 'image_generation', routeModel: null });
+    expect(turn).toMatchObject({ verdict: 'image_generation', routeModel: 'image-execution-model' });
   });
   it('rejects ambiguous captures and contradicting turn identity', () => {
     const tracker = new ResearchCaptures();

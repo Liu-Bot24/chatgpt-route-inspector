@@ -16,7 +16,7 @@ describe('assessRoute', () => {
           modelLabelSources: ordinary.modelLabelSources, modelLabelConflict: ordinary.modelLabelConflict });
       }
   });
-  it.each(['gpt-5-6-auto-thinking', 'gpt-5-5-auto-thinking'])('classifies %s separately from normal and conflict', (model) => {
+  it.each(['gpt-5-5-auto-thinking', 'gpt-5-6-auto-thinking', 'gpt-5-10-auto-thinking', 'gpt-6-auto-thinking', 'gpt-6-0-auto-thinking', 'gpt-6-1-auto-thinking', 'gpt-10-auto-thinking'])('classifies %s separately from normal and conflict', (model) => {
     const result = assessRoute({
       ...EMPTY_ROUTE_FIELDS,
       requestedModel: 'gpt-5-6',
@@ -32,9 +32,9 @@ describe('assessRoute', () => {
   });
 
   it.each(['resolvedModelSlug', 'serverModelSlug', 'responseModelSlug', 'domModelSlug'] as const)(
-    'recognizes GPT-5.6 auto-thinking in %s when it supplies the response route', (field) => {
-      expect(assessRoute({ ...EMPTY_ROUTE_FIELDS, [field]: ' GPT-5-6-AUTO-THINKING ' })).toMatchObject({
-        verdict: 'auto_reasoning', routeModel: 'gpt-5-6-auto-thinking'
+    'recognizes GPT-6 auto-thinking in %s when it supplies the response route', (field) => {
+      expect(assessRoute({ ...EMPTY_ROUTE_FIELDS, [field]: ' GPT-6-AUTO-THINKING ' })).toMatchObject({
+        verdict: 'auto_reasoning', routeModel: 'gpt-6-auto-thinking'
       });
     }
   );
@@ -59,27 +59,28 @@ describe('assessRoute', () => {
   it('keeps missing and contradictory response evidence visible for auto requests', () => {
     expect(assessRoute({ ...EMPTY_ROUTE_FIELDS, requestedModel: 'auto' }).verdict).toBe('unknown');
     expect(assessRoute({ ...EMPTY_ROUTE_FIELDS, requestedModel: 'auto',
-      resolvedModelSlug: 'gpt-5-6-pro', serverModelSlug: 'gpt-5-6-t-mini' }).verdict).toBe('conflict');
+      resolvedModelSlug: 'gpt-5-6-pro', serverModelSlug: 'gpt-5-6-t-mini' }).verdict).toBe('auto_reasoning');
     expect(assessRoute({ ...EMPTY_ROUTE_FIELDS, requestedModel: 'auto',
       serverModelSlug: 'gpt-5-6-t-mini', responseModelSlug: 'gpt-5-6-pro' }).verdict).toBe('conflict');
   });
 
-  it.each(['gpt-5-6-thinking', 'gpt-5-4-auto-thinking'])('keeps conflicting route evidence when the other field is %s', (other) => {
+  it.each(['gpt-5-6-thinking', 'gpt-5-4-auto-thinking', 'gpt-6-auto-thinking'])('lets resolved_model_slug decide when server_ste_metadata says %s', (other) => {
     const result = assessRoute({
       ...EMPTY_ROUTE_FIELDS, resolvedModelSlug: 'gpt-5-6-auto-thinking', serverModelSlug: other
     });
     expect(result).toMatchObject({
-      verdict: 'conflict', routeModel: null,
-      routeModelSources: ['resolved_model_slug', 'server_ste_metadata.model_slug']
+      verdict: 'auto_reasoning', routeModel: 'gpt-5-6-auto-thinking',
+      routeModelSources: ['resolved_model_slug']
     });
-    expect(result.reasons.join('\n')).toContain('响应路由证据字段之间存在不一致');
+    expect(result.reasons.join('\n')).toContain(`server_ste_metadata.model_slug：${other}`);
+    expect(result.reasons.join('\n')).toContain('以 resolved_model_slug 为准');
   });
 
-  it.each(['gpt-5-4-auto-thinking', 'gpt-5-6-mini-auto-thinking', 'gpt-5-5-mini-auto-thinking', 'gpt-5-6-auto', 'gpt-5-6-auto-thinking-extra'])(
-    'does not exempt %s from the existing request comparison or label conflict', (model) => {
+  it.each(['gpt-4-9-auto-thinking', 'gpt-5-auto-thinking', 'gpt-5-4-auto-thinking', 'gpt-5-6-mini-auto-thinking', 'gpt-5-5-mini-auto-thinking', 'gpt-6-mini-auto-thinking', 'gpt-6-auto-thinking-mini', 'gpt-6-auto-thinking-extra', 'gpt-5-6-auto', 'gpt-5-6-auto-thinking-extra'])(
+    'does not exempt %s from the existing request comparison, even when the label keeps the request', (model) => {
       const fields = { ...EMPTY_ROUTE_FIELDS, requestedModel: 'gpt-5-6-pro', resolvedModelSlug: model, serverModelSlug: model };
       expect(assessRoute(fields).verdict).toBe('mismatch');
-      expect(assessRoute({ ...fields, responseModelSlug: 'gpt-5-6-pro' }).verdict).toBe('conflict');
+      expect(assessRoute({ ...fields, responseModelSlug: 'gpt-5-6-pro' }).verdict).toBe('mismatch');
     }
   );
 
@@ -110,18 +111,27 @@ describe('assessRoute', () => {
     });
   });
 
-  it('reports conflict instead of choosing between disagreeing response fields', () => {
+  it('follows resolved_model_slug and lists a disagreeing server_ste_metadata value', () => {
     const result = assessRoute({
       ...EMPTY_ROUTE_FIELDS,
       requestedModel: 'gpt-5-6-pro',
       resolvedModelSlug: 'gpt-5-6-pro',
       serverModelSlug: 'gpt-5-5-mini'
     });
-    expect(result).toMatchObject({
-      verdict: 'conflict',
-      routeModel: null,
-      routeModelSources: ['resolved_model_slug', 'server_ste_metadata.model_slug']
+    expect(result).toMatchObject({ verdict: 'normal', routeModel: 'gpt-5-6-pro', routeModelSources: ['resolved_model_slug'] });
+    expect(result.reasons.join('\n')).toContain('server_ste_metadata.model_slug 与 resolved_model_slug 不同');
+  });
+
+  it('reports rerouting when resolved_model_slug names mini while server_ste_metadata and the label keep Pro', () => {
+    // Shape of the 2026-12-06 live capture: request, label and server_ste said gpt-6-pro.
+    const result = assessRoute({
+      ...EMPTY_ROUTE_FIELDS,
+      requestedModel: 'gpt-6-pro',
+      resolvedModelSlug: 'gpt-6-mini',
+      serverModelSlug: 'gpt-6-pro',
+      responseModelSlug: 'gpt-6-pro'
     });
+    expect(result).toMatchObject({ verdict: 'mismatch', routeModel: 'gpt-6-mini', routeModelSources: ['resolved_model_slug'] });
   });
 
   it('ignores default_model_slug completely', () => {
@@ -135,14 +145,14 @@ describe('assessRoute', () => {
     expect(result.reasons.join(' ')).not.toContain('默认模型');
   });
 
-  it('uses assistant.metadata.model_slug as the response route fallback', () => {
+  it('shows a matching label as the route but never calls a label alone normal', () => {
     const result = assessRoute({
       ...EMPTY_ROUTE_FIELDS,
       requestedModel: 'gpt-5-6-pro',
       responseModelSlug: 'gpt-5-6-pro'
     });
     expect(result).toMatchObject({
-      verdict: 'normal',
+      verdict: 'unknown',
       routeModel: 'gpt-5-6-pro',
       routeModelSources: ['assistant.metadata.model_slug'],
       modelLabel: 'gpt-5-6-pro',
@@ -201,7 +211,8 @@ describe('assessRoute', () => {
     });
   });
 
-  it('reports a route-field conflict when an explicit route differs from the model label', () => {
+  it('reports rerouting when the server route differs from a label that still shows the request', () => {
+    // 2026-09 community samples: label kept the requested Thinking model, STE reported mini.
     const result = assessRoute({
       ...EMPTY_ROUTE_FIELDS,
       requestedModel: 'gpt-5-6-pro',
@@ -210,11 +221,25 @@ describe('assessRoute', () => {
       serverModelSlug: 'gpt-5-5-instant'
     });
     expect(result).toMatchObject({
-      verdict: 'conflict',
-      routeModel: null,
-      routeModelSources: ['resolved_model_slug', 'server_ste_metadata.model_slug', 'assistant.metadata.model_slug'],
+      verdict: 'mismatch',
+      routeModel: 'gpt-5-5-instant',
+      routeModelSources: ['resolved_model_slug', 'server_ste_metadata.model_slug'],
       modelLabel: 'gpt-5-6-pro',
       modelLabelConflict: false
+    });
+  });
+
+  it('reports a route-field conflict when the route matches the request but the label differs', () => {
+    const result = assessRoute({
+      ...EMPTY_ROUTE_FIELDS,
+      requestedModel: 'gpt-5-6-pro',
+      responseModelSlug: 'gpt-5-5-instant',
+      serverModelSlug: 'gpt-5-6-pro'
+    });
+    expect(result).toMatchObject({
+      verdict: 'conflict',
+      routeModel: null,
+      routeModelSources: ['server_ste_metadata.model_slug', 'assistant.metadata.model_slug']
     });
   });
 

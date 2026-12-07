@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { mergeRouteFields, parseConversationRecord, parseResponseText, parseSseResponse } from '../../src/core/response-parser';
+import { conversationRecordInventory } from '../../src/core/field-inventory';
 
 const abnormal = readFileSync(new URL('../fixtures/abnormal-response.sse', import.meta.url), 'utf8');
 const normal = readFileSync(new URL('../fixtures/normal-response.sse', import.meta.url), 'utf8');
@@ -106,6 +107,28 @@ describe('response parsers', () => {
       resolvedModelSlug: 'gpt-5-5-mini',
       requestId: 'req-flat-current'
     });
+  });
+
+  it('reaches the user message through list order when a flat record omits a chain message', () => {
+    // Shape of the 2026-12-07 reload of a rerouted Pro turn: the tool output's parent (the hidden
+    // tool call) is absent, so the parent chain alone never reaches the user message.
+    const record = {
+      current_node: 'final',
+      messages: [
+        { id: 'u-old', author: { role: 'user' }, metadata: { resolved_model_slug: 'older-turn' } },
+        { id: 'a-old', parent_id: 'u-old', author: { role: 'assistant' }, metadata: { model_slug: 'gpt-6-pro' } },
+        { id: 'u1', parent_id: 'a-old', author: { role: 'user' }, metadata: { resolved_model_slug: 'gpt-6-mini' } },
+        { id: 'sys', parent_id: 'u1', author: { role: 'system' }, metadata: { model_slug: 'gpt-6-pro' } },
+        { id: 'tool', author: { role: 'tool' }, metadata: { parent_id: 'missing-call', model_slug: 'gpt-6-pro' } },
+        { id: 'think', author: { role: 'assistant' }, metadata: { parent_id: 'tool', model_slug: 'gpt-6-pro' } },
+        { id: 'final', author: { role: 'assistant' }, metadata: { parent_id: 'think', model_slug: 'gpt-6-pro', request_id: 'req' } }
+      ]
+    };
+    expect(parseConversationRecord(record)).toEqual([expect.objectContaining({
+      responseModelSlug: 'gpt-6-pro', resolvedModelSlug: 'gpt-6-mini', requestId: 'req'
+    })]);
+    const inventory = conversationRecordInventory(record)!;
+    expect(inventory.paths['turn[user].metadata.resolved_model_slug']).toEqual(['gpt-6-mini']);
   });
 
   it('ignores an older paginated messages page that does not contain current_node', () => {
@@ -251,5 +274,27 @@ describe('response parsers', () => {
     );
     expect(result.requestedModel).toBe('gpt-5-6-pro');
     expect(result.resolvedModelSlug).toBe('gpt-5-6-pro');
+  });
+});
+
+describe('long turns', () => {
+  // A 39-minute Pro answer (2026-12-07) had hundreds of tool and sub-agent messages between the
+  // user message and the final reply; the walk stopped before the turn's start and lost its fields.
+  function longTurn(steps: number) {
+    const mapping: Record<string, unknown> = {
+      u: { parent: null, message: { id: 'u', author: { role: 'user' }, metadata: { request_id: 'req-long' } } },
+      a0: { parent: 'u', message: { id: 'a0', author: { role: 'assistant' }, metadata: { model_slug: 'gpt-6-pro', resolved_model_slug: 'gpt-6-mini' } } }
+    };
+    for (let i = 1; i <= steps; i += 1) {
+      mapping[`a${i}`] = { parent: `a${i - 1}`, message: { id: `a${i}`, author: { role: i % 2 ? 'tool' : 'assistant' }, metadata: { model_slug: 'gpt-6-pro' } } };
+    }
+    return { current_node: `a${steps}`, mapping };
+  }
+  it('walks back through every message of a long turn to its user message', () => {
+    const [fields] = parseConversationRecord(longTurn(600));
+    expect(fields?.requestId).toBe('req-long');
+    expect(fields?.resolvedModelSlug).toBe('gpt-6-mini');
+    const inventory = conversationRecordInventory(longTurn(600));
+    expect(Object.keys(inventory?.paths ?? {}).some((path) => path.startsWith('turn[user'))).toBe(true);
   });
 });

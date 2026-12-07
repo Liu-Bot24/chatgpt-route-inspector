@@ -1,4 +1,5 @@
-import { clearState, invalidateCaptureContext, mutateState, readState, storeObservation, storePowObservation, storeCaptureContext } from './storage';
+import { clearRawFields, clearState, invalidateCaptureContext, mutateState, readRawFields, readState, storeObservation, storePowObservation, storeCaptureContext, storeRawFields } from './storage';
+import { inventoryPathCount } from '../core/field-inventory';
 import { displayTabId, supportedPageUrl } from '../core/page-scope';
 import { latestInContext, normalizeCaptureContext } from '../core/capture-context';
 import { stateForTab } from '../core/state';
@@ -7,7 +8,6 @@ import { normalizeObservation } from '../core/observation';
 import type { InspectorState, PowObservation, RouteObservation } from '../core/types';
 import type { RuntimeRequest, RuntimeResponse } from '../shared/messages';
 import { handleInstallation } from './upgrade-notice';
-import { UPGRADE_NOTICE_URL } from '../shared/upgrade-notice';
 
 const allowedOrigins = new Set(__ROUTE_INSPECTOR_ALLOWED_ORIGINS__);
 const badgeTexts = new Map<number, string>();
@@ -40,15 +40,13 @@ async function updateBadge(tabId: number | undefined, state: InspectorState): Pr
         ? 'IMG'
       : latest?.verdict === 'deep_research'
         ? 'DR'
-      : latest?.verdict === 'suspected_downgrade'
-        ? 'SUS'
       : latest?.verdict === 'work_unverifiable'
         ? 'WM'
       : latest?.phase === 'requested' || latest?.phase === 'responding'
         ? '…'
         : '?';
   const color = text === '!' ? '#d95343' : text === 'OK' ? '#6fa92e' : text === 'AUTO' ? '#367c8c'
-    : text === 'IMG' || text === 'DR' ? '#776099' : text === 'SUS' ? '#aa9929' : text === 'WM' ? '#545e52' : '#b47d2d';
+    : text === 'IMG' || text === 'DR' ? '#776099' : text === 'WM' ? '#545e52' : '#b47d2d';
   if (badgeTexts.get(tabId) === text) return;
   await chrome.action.setBadgeBackgroundColor({ tabId, color });
   await chrome.action.setBadgeText({ tabId, text });
@@ -115,7 +113,14 @@ function refreshTabBadge(tabId: number): Promise<void> {
 async function acceptObservation(observation: RouteObservation): Promise<InspectorState> {
   const normalized = normalizeObservation(observation);
   if (!normalized) throw new Error('无效的路由观察记录。');
-  const state = await storeObservation(normalized);
+  // Only the background decides the stored count; the inventory itself is kept apart.
+  const { rawFields, ...route } = normalized;
+  delete route.rawFieldCount;
+  const state = await storeObservation(rawFields ? { ...route, rawFieldCount: inventoryPathCount(rawFields) } : route);
+  if (rawFields && state.turns.some((turn) => turn.captureId === route.captureId)) {
+    await storeRawFields(route.captureId, rawFields, state.turns.map((turn) => turn.captureId))
+      .catch((error: unknown) => console.error('Could not store the field inventory.', error));
+  }
   await publish(state);
   return state;
 }
@@ -180,17 +185,22 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (respo
       await publish(state);
       return { ok: true, state };
     }
+    if (request.type === 'route:raw-fields') {
+      // Extension pages only: content scripts never read stored inventories.
+      if (contentTabId !== undefined || !sender.url?.startsWith(chrome.runtime.getURL(''))) {
+        return { ok: false, error: 'Not available here.' };
+      }
+      const ids = Array.isArray(request.captureIds) ? request.captureIds.filter((id): id is string => typeof id === 'string') : [];
+      return { ok: true, rawFields: await readRawFields(ids) };
+    }
     if (request.type === 'route:clear') {
       const state = await clearState();
+      await clearRawFields().catch((error: unknown) => console.error('Could not clear field inventories.', error));
       await publish(state);
       return { ok: true, state };
     }
     if (request.type === 'route:open-dashboard') {
       await chrome.tabs.create({ url: chrome.runtime.getURL('ui/dashboard/index.html') });
-      return { ok: true };
-    }
-    if (request.type === 'route:open-announcement') {
-      await chrome.tabs.create({ url: UPGRADE_NOTICE_URL });
       return { ok: true };
     }
     return { ok: false, error: '未知请求。' };

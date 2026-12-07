@@ -1,4 +1,5 @@
 import type { CaptureContext, InspectorSettings, InspectorState, PowObservation, RouteObservation } from '../core/types';
+import type { FieldInventorySnapshot } from '../core/field-inventory';
 
 export type RuntimeRequest =
   | { type: 'route:context'; context: CaptureContext }
@@ -7,14 +8,18 @@ export type RuntimeRequest =
   | { type: 'route:get-state'; tabId?: number }
   | { type: 'route:update-settings'; settings: Partial<InspectorSettings> }
   | { type: 'route:clear' }
-  | { type: 'route:open-dashboard' }
-  | { type: 'route:open-announcement' };
+  | { type: 'route:raw-fields'; captureIds: string[] }
+  | { type: 'route:open-dashboard' };
+
+/** Sent from extension pages to a tab; only a live bridge in that document answers. */
+export interface BridgePingRequest { type: 'route:bridge-ping' }
 
 export interface RuntimeResponse {
   ok: boolean;
   state?: InspectorState;
   error?: string;
   tabId?: number;
+  rawFields?: Record<string, FieldInventorySnapshot>;
 }
 
 interface PageRouteBridgeEnvelope {

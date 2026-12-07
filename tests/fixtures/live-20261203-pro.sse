@@ -1,0 +1,23 @@
+: Synthetic reconstruction of the 2026-12-03 web Pro stream shape (no resolved_model_slug).
+: Field paths and values follow a redacted diagnostic capture; text, IDs and tokens are placeholders.
+event: delta_encoding
+data: "v1"
+
+data: {"type":"resume_conversation_token","kind":"topic","conversation_id":"conv-20261203"}
+
+event: delta
+data: {"p":"","o":"add","v":{"message":{"id":"assistant-20261203","parent_id":"input-20261203","author":{"role":"assistant"},"content":{"parts":["SECRET_PRO_ANSWER"]},"metadata":{"model_slug":"gpt-6-pro","default_model_slug":"gpt-6-pro","requested_model_experience":"pro","request_id":"req-20261203","model_switcher_deny":[]}},"conversation_id":"conv-20261203"},"c":0}
+
+data: {"type":"message_marker","event":"first","conversation_id":"conv-20261203"}
+
+event: delta
+data: {"p":"/message/content/parts/0","o":"append","v":"SECRET_PRO_CONTINUATION"}
+
+data: {"type":"server_ste_metadata","metadata":{"model_slug":"gpt-6-pro","requested_model_experience":"pro","did_auto_switch_to_reasoning":false,"harness":"Harmony"},"conversation_id":"conv-20261203"}
+
+data: {"type":"message_marker","event":"last","conversation_id":"conv-20261203"}
+
+data: {"type":"message_stream_complete","conversation_id":"conv-20261203"}
+
+data: [DONE]
+

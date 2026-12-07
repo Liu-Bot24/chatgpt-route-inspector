@@ -1,5 +1,7 @@
+import type { FieldInventorySnapshot } from './field-inventory';
+import type { LiveRouteResult } from './live-results';
 export const ROUTE_SCHEMA = 'chatgpt-route-observation' as const;
-export const ROUTE_SCHEMA_VERSION = '1.9.0' as const;
+export const ROUTE_SCHEMA_VERSION = '1.11.0' as const;
 import type { TaskKind } from './task-kind';
 
 export type CaptureSource = 'page_fetch' | 'page_websocket' | 'conversation_record' | 'assistant_dom';
@@ -7,7 +9,7 @@ export type CaptureMode = 'live' | 'reload';
 export type UiLanguage = 'zh' | 'en';
 export type OverlayMode = 'full' | 'compact' | 'mini' | 'docked';
 export type CapturePhase = 'requested' | 'responding' | 'completed' | 'failed';
-export type RouteVerdict = 'normal' | 'mismatch' | 'conflict' | 'unknown' | 'auto_reasoning' | 'suspected_downgrade' | 'work_unverifiable' | TaskKind;
+export type RouteVerdict = 'normal' | 'mismatch' | 'conflict' | 'unknown' | 'auto_reasoning' | 'work_unverifiable' | TaskKind;
 export type ModelLabelSource =
   | 'assistant.metadata.model_slug'
   | 'assistant[data-message-model-slug]';
@@ -42,6 +44,8 @@ export interface RouteFields extends UsageQuotaFields {
   requestedModel: string | null;
   responseModelSlug: string | null;
   defaultModelSlug: string | null;
+  /** Display evidence only (e.g. pro); never part of the verdict. */
+  requestedModelExperience: string | null;
   resolvedModelSlug: string | null;
   serverModelSlug: string | null;
   domModelSlug: string | null;
@@ -81,6 +85,9 @@ export interface RouteObservation extends Partial<RouteFields> {
   startedAt?: string;
   completedAt?: string;
   errorCode?: string;
+  /** Full field inventory; the background stores it apart from the record. */
+  rawFields?: FieldInventorySnapshot;
+  rawFieldCount?: number;
 }
 
 export interface RouteTurn extends RouteFields, RouteAssessment {
@@ -99,6 +106,10 @@ export interface RouteTurn extends RouteFields, RouteAssessment {
   completedAt: string | null;
   durationMs: number | null;
   errorCode: string | null;
+  /** Number of field paths in the separately stored inventory; absent when none was captured. */
+  rawFieldCount?: number;
+  /** Reload records only: the live capture of the same answer, when there was one. */
+  liveResult?: LiveRouteResult;
 }
 
 export interface InspectorSettings {
@@ -165,6 +176,7 @@ export const EMPTY_ROUTE_FIELDS: RouteFields = {
   requestedModel: null,
   responseModelSlug: null,
   defaultModelSlug: null,
+  requestedModelExperience: null,
   resolvedModelSlug: null,
   serverModelSlug: null,
   domModelSlug: null,

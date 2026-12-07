@@ -1,17 +1,12 @@
+import { asRecord as object, correlationId as taskId } from './value';
+export { asRecord as object, correlationId as taskId } from './value';
+
 /** Correlation stays in the page observer; none of these identifiers is exported or stored. */
 export interface TaskIdentity {
   messageId: string | null;
   parentId: string | null;
   workingTurnId: string | null;
   exchangeId: string | null;
-}
-
-export function object(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-export function taskId(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= 512 ? value : null;
 }
 
 export function taskIdentity(message: Record<string, unknown>): TaskIdentity {

@@ -1,5 +1,6 @@
 import type { InspectorState, RouteTurn, UiLanguage } from './types';
 import { redactConversationPathname } from './chatgpt-path';
+import { linkedLiveResult } from './live-results';
 
 function redactedId(value: string | null): string | null {
   if (!value) return null;
@@ -26,6 +27,12 @@ function sanitizePageUrl(value: string | null): string | null {
 export function sanitizeTurn(turn: RouteTurn, includeRequestIds = false): RouteTurn {
   return {
     ...turn,
+    ...(turn.liveResult ? { liveResult: {
+      ...turn.liveResult,
+      captureId: '[redacted]',
+      conversationId: redactedId(turn.liveResult.conversationId) ?? '[redacted]',
+      requestId: includeRequestIds ? turn.liveResult.requestId : redactedId(turn.liveResult.requestId) ?? '[redacted]'
+    } } : {}),
     captureId: '[redacted]',
     ...(turn.captureContextId ? { captureContextId: '[redacted]' } : {}),
     pageUrl: sanitizePageUrl(turn.pageUrl),
@@ -73,7 +80,14 @@ export function buildMarkdownReport(state: InspectorState, language: UiLanguage 
     const unknown = chinese ? '未知' : 'Unknown';
     const none = chinese ? '无' : 'None';
     const label = turn.modelLabelConflict ? (chinese ? '标签字段不一致' : 'Label fields disagree') : turn.modelLabel ?? unknown;
-    lines.push(`| ${turn.observedAt} | ${turn.captureMode} | ${turn.requestedModel ?? unknown} | ${label} | ${turn.routeModel ?? unknown} | ${turn.routeModelSources.join(' + ') || none} | ${turn.verdict} | ${turn.requestId ?? none} |`);
+    // A reload linked to the live capture of the same answer reports that live result.
+    const live = linkedLiveResult(turn) ?? undefined;
+    const liveTag = chinese ? '（实时捕获时）' : ' (live capture)';
+    const requested = live ? live.requestedModel : turn.requestedModel;
+    const route = live ? live.routeModel : turn.routeModel;
+    const sources = live ? `${live.routeModelSources.join(' + ')}${liveTag}` : turn.routeModelSources.join(' + ') || none;
+    const verdict = live ? `${live.verdict}${liveTag}` : turn.verdict;
+    lines.push(`| ${turn.observedAt} | ${turn.captureMode} | ${requested ?? unknown} | ${label} | ${route ?? unknown} | ${sources} | ${verdict} | ${turn.requestId ?? none} |`);
   }
   for (const turn of exported.turns.filter((item) => item.taskKind === 'deep_research')) lines.push('', chinese
     ? `${turn.observedAt} · 规划模型：${turn.routeModel ?? '—'}；报告模型：${turn.researchReportModel ?? '—'}`

@@ -160,17 +160,7 @@ test.beforeAll(async () => {
   extensionId = new URL(worker.url()).host;
   // Verify external navigation against the built site, without depending on production.
   await context.route('https://rinotice.liu-qi.cn/**', async (route) => {
-    const pathname = new URL(route.request().url()).pathname;
-    const files: Record<string, { file: string; contentType: string }> = {
-      '/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
-      '/notice.js': { file: 'notice.js', contentType: 'application/javascript' },
-      '/ui/shared/styles.css': { file: 'ui/shared/styles.css', contentType: 'text/css' },
-      '/icons/icon-48.png': { file: 'icons/icon-48.png', contentType: 'image/png' },
-      '/icons/x-logo.svg': { file: 'icons/x-logo.svg', contentType: 'image/svg+xml' }
-    };
-    const asset = files[pathname];
-    if (!asset) { await route.fulfill({ status: 404, body: '' }); return; }
-    await route.fulfill({ path: path.join(root, 'dist/notice', asset.file), contentType: asset.contentType });
+    await route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>notice</title><p>notice</p>' });
   });
 });
 
@@ -185,6 +175,10 @@ test.afterAll(async () => {
 });
 
 test('links the dashboard version to its notice and keeps GitHub separate', async () => {
+  expect(existsSync(path.join(extensionPath, 'ui/announcement'))).toBe(false);
+  for (const entry of ['ui/popup/index.js', 'content/bridge.js']) {
+    expect(await readFile(path.join(extensionPath, entry), 'utf8')).not.toContain('notice.documentTitle');
+  }
   const dashboard = await context.newPage();
   await dashboard.goto(`chrome-extension://${extensionId}/ui/dashboard/index.html`);
   const version = await dashboard.evaluate(() => chrome.runtime.getManifest().version);
@@ -209,8 +203,6 @@ test('links the dashboard version to its notice and keeps GitHub separate', asyn
   await dashboard.locator('#dashboard-version').click();
   const notice = await noticeOpened;
   await notice.waitForURL('https://rinotice.liu-qi.cn/');
-  await notice.getByRole('button', { name: '中', exact: true }).click();
-  await expect(notice.locator('[data-i18n="notice.badge"]')).toHaveText('版本公告');
   await notice.close();
   await dashboard.evaluate(async () => chrome.runtime.sendMessage({ type: 'route:update-settings', settings: { uiLanguage: 'en' } }));
   await expect(dashboard.locator('html')).toHaveAttribute('lang', 'en');
@@ -227,7 +219,7 @@ test('links the dashboard version to its notice and keeps GitHub separate', asyn
   await dashboard.close();
 });
 
-test('anchors the yellow suspected-downgrade hint to the status in live and reload modes', async () => {
+test('reports a matching server_ste route without resolved_model_slug as no reroute field, and links the reload to that live record', async () => {
   const settings = await context.newPage();
   await settings.goto(`chrome-extension://${extensionId}/ui/options/index.html`);
   await settings.evaluate(async () => {
@@ -239,125 +231,179 @@ test('anchors the yellow suspected-downgrade hint to the status in live and relo
   const page = await context.newPage();
   await page.route('**/backend-api/f/conversation?hint=live', (route) => route.fulfill({
     contentType: 'text/event-stream',
-    body: 'data: {"message":{"author":{"role":"assistant"},"metadata":{"model_slug":"gpt-5-6-pro"}}}\n\n' +
-      'data: {"type":"server_ste_metadata","metadata":{"model_slug":"gpt-5-6-pro","request_id":"req-suspect-live"}}\n\n' +
+    body: 'data: {"message":{"author":{"role":"assistant"},"metadata":{"model_slug":"gpt-5-6-pro","request_id":"req-match-live"}}}\n\n' +
+      'data: {"type":"server_ste_metadata","metadata":{"model_slug":"gpt-5-6-pro","request_id":"req-match-live"}}\n\n' +
       'data: [DONE]\n\n'
   }));
   await page.route('**/backend-api/conversations/e2e-conversation?include_has_versions=true&num_turns=100', (route) => route.fulfill({
     contentType: 'application/json',
-    body: JSON.stringify({ current_node: 'assistant-suspect', mapping: {
-      'user-suspect': { parent: null, message: { id: 'user-suspect', author: { role: 'user' }, metadata: {} } },
-      'assistant-suspect': { parent: 'user-suspect', message: { id: 'assistant-suspect', author: { role: 'assistant' },
-        metadata: { model_slug: 'gpt-5-6-pro', server_ste_metadata: { model_slug: 'gpt-5-6-pro' } } } }
+    body: JSON.stringify({ current_node: 'assistant-match', mapping: {
+      'user-match': { parent: null, message: { id: 'user-match', author: { role: 'user' }, metadata: {} } },
+      'assistant-match': { parent: 'user-match', message: { id: 'assistant-match', author: { role: 'assistant' },
+        metadata: { model_slug: 'gpt-5-6-pro', request_id: 'req-match-live' } } }
     } })
   }));
   await page.goto('http://127.0.0.1:43996/c/e2e-conversation');
   const overlay = page.locator('#chatgpt-route-inspector-root');
-  const trigger = overlay.locator('#suspect-trigger');
-  const link = overlay.locator('#suspect-link');
-  await expect(overlay.locator('#notice-star')).toHaveCount(0);
-  await expect(overlay.locator('.notice-source-label')).toHaveCount(0);
-  await expect(trigger).toHaveCount(0);
   await page.evaluate(async () => {
     await window.fetch('/backend-api/f/conversation?hint=live', {
       method: 'POST', body: JSON.stringify({ model: 'gpt-5-6-pro', conversation_id: 'e2e-conversation' })
     }).then((response) => response.text());
   });
   await expect.poll(() => worker.evaluate(async (key) => {
-    const state = (await chrome.storage.local.get(key))[key] as { turns: Array<{ captureMode: string; verdict: string }> };
-    return state.turns.find((turn) => turn.captureMode === 'live')?.verdict;
-  }, storageKey)).toBe('suspected_downgrade');
-  await expect(trigger).toHaveText('疑似降级');
-  await expect(trigger).toHaveCSS('color', 'rgb(244, 228, 94)');
+    const state = (await chrome.storage.local.get(key))[key] as { turns: Array<{ captureMode: string; verdict: string; phase: string }> };
+    const live = state.turns.find((turn) => turn.captureMode === 'live');
+    return live && `${live.phase}:${live.verdict}`;
+  }, storageKey)).toBe('completed:normal');
+  // No resolved_model_slug: server_ste_metadata decides, and a match reads "no reroute field".
+  await expect(overlay.locator('.status')).toHaveText('未发现改派字段');
+  await expect(overlay.locator('#suspect-trigger')).toHaveCount(0);
+  expect(await overlay.locator('.probe').innerText()).not.toMatch(/疑似|80%/);
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({}))
     .find((tab) => tab.url?.endsWith('/c/e2e-conversation'))!.id!);
-  await expect.poll(() => worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('SUS');
+  await expect.poll(() => worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('OK');
   const dashboard = await context.newPage();
   await dashboard.goto(`chrome-extension://${extensionId}/ui/dashboard/index.html`);
-  await expect(dashboard.locator('#rows .tag.suspect')).toHaveText('疑似降级');
-  await expect(dashboard.locator('#rows .tag.suspect')).toHaveCSS('color', 'rgb(244, 228, 94)');
+  await expect(dashboard.locator('#rows tr').first().locator('td').nth(5)).toHaveText('未发现改派字段');
+  expect(await dashboard.locator('#verdict-filter, select').allInnerTexts()).not.toContain('疑似降级');
   await dashboard.close();
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/ui/popup/index.html`);
   await page.bringToFront();
   await popup.reload();
-  await expect(popup.locator('.verdict-line b')).toHaveText('疑似降级');
-  await expect(popup.locator('.verdict-line b')).toHaveCSS('color', 'rgb(244, 228, 94)');
+  await expect(popup.locator('.verdict-line b')).toHaveText('未发现改派字段');
   await popup.close();
   await page.bringToFront();
-  await expect(link).not.toBeVisible();
-  await trigger.hover();
-  await expect(link).toBeVisible();
-  await expect(link).toContainText('响应来源字段缺失 resolved_model_slug，根据调研统计，约 80% 可能发生降级。 查看详情');
-  const start = (await trigger.boundingBox())!;
-  const end = (await link.locator('strong').boundingBox())!;
-  const from = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
-  const to = { x: end.x + end.width / 2, y: end.y + end.height / 2 };
-  for (let step = 1; step <= 30; step++) {
-    await page.mouse.move(from.x + (to.x - from.x) * step / 30, from.y + (to.y - from.y) * step / 30);
-    expect(await link.isVisible(), `popover must stay open at pointer step ${step}`).toBe(true);
-  }
-  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/suspected-downgrade-108-live-zh.png') });
-  const opened = context.waitForEvent('page');
-  await link.click();
-  const notice = await opened;
-  await notice.waitForURL('https://rinotice.liu-qi.cn/');
-  await notice.getByRole('button', { name: '中', exact: true }).click();
-  await expect(notice.locator('#notice-title')).toHaveCount(0);
-  await expect(notice.locator('.announcement-body > .tag')).toHaveText('版本公告');
-  await expect(notice.locator('.announcement-points > li')).toHaveCount(2);
-  await expect(notice.locator('.announcement-points > li').first()).toContainText('约 80% 未降级');
-  await expect(notice.locator('#notice-poll')).toHaveText('投票');
-  await expect(notice.locator('#notice-poll')).toHaveAttribute('href', 'https://x.com/liu_9982/status/2100132495455043829?s=20');
-  await expect(notice.locator('.announcement-points sup')).toHaveText('*');
-  await notice.setViewportSize({ width: 1100, height: 800 });
-  await expect(notice.locator('.announcement-points .announcement-note-anchor')).toHaveCSS('white-space', 'nowrap');
-  await expect(notice.locator('.announcement-points .announcement-note-anchor')).toHaveText('提醒。*');
-  await expect(notice.locator('.announcement-footnote')).toContainText('单纯图片生成任务响应结果中不带 resolved_model_slug 字段属正常现象，请自行辨别。');
-  await expect(notice.locator('.announcement-releases li').first()).toContainText('修复新建会话');
-  await expect(notice.locator('.announcement-releases li').nth(1)).toContainText('新增“疑似降级”标记。');
-  await expect(notice.locator('#notice-history-title')).toHaveCSS('color', 'rgb(178, 244, 91)');
-  await notice.screenshot({ path: path.join(root, 'output/playwright/announcement-108-zh.png'), fullPage: true });
-  await notice.getByRole('button', { name: 'EN', exact: true }).click();
-  await expect(notice.locator('.announcement-body > .tag')).toHaveText('Version notice');
-  await expect(notice.locator('.announcement-points > li').first()).toContainText('about 80% reported no downgrade');
-  await expect(notice.locator('#notice-poll')).toHaveText('poll');
-  await expect(notice.locator('.announcement-footnote')).toContainText('For image-only generation tasks');
-  await expect(notice.locator('.announcement-releases li')).toHaveCount(9);
-  await expect(notice.locator('.announcement-points > li').nth(1)).toContainText('Work mode');
-  await notice.screenshot({ path: path.join(root, 'output/playwright/announcement-108-en.png'), fullPage: true });
-  await notice.setViewportSize({ width: 375, height: 800 });
-  await expect(notice.locator('.announcement-points .announcement-note-anchor')).toHaveCSS('white-space', 'nowrap');
-  await expect(notice.locator('.announcement-points .announcement-note-anchor')).toHaveText('added.*');
-  expect(await notice.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await notice.close();
-  await trigger.focus();
-  await expect(link).toBeVisible();
-  await trigger.press('Escape');
-  await expect(link).not.toBeVisible();
-  await settings.evaluate(async () => chrome.runtime.sendMessage({ type: 'route:update-settings', settings: { uiLanguage: 'en' } }));
-  await expect(trigger).toHaveText('Possible downgrade');
-  await trigger.hover();
-  await expect(link).toContainText('When the response lacks resolved_model_slug, the survey suggests an approximately 80% chance of downgrade. View details');
-  await page.setViewportSize({ width: 375, height: 800 });
-  await trigger.hover();
-  await expect(link).toBeVisible();
-  const bounds = await link.boundingBox();
-  expect(bounds!.x).toBeGreaterThanOrEqual(0);
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375);
+  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/server-match-111-live-zh.png') });
   await page.evaluate(() => localStorage.setItem('route-fixture-reload', '1'));
   await page.reload();
   await expect.poll(() => worker.evaluate(async (key) => {
     const state = (await chrome.storage.local.get(key))[key] as { turns: Array<{ captureMode: string; verdict: string }> };
     return state.turns.find((turn) => turn.captureMode === 'reload')?.verdict;
-  }, storageKey)).toBe('suspected_downgrade');
+  }, storageKey)).toBe('unknown');
   await overlay.locator('#mode-reload').click();
-  await expect(overlay.locator('#suspect-trigger')).toHaveText('Possible downgrade');
-  await expect(overlay.locator('#suspect-trigger')).toHaveCSS('color', 'rgb(244, 228, 94)');
-  await expect(overlay.locator('#notice-star')).toHaveCount(0);
-  await overlay.locator('#suspect-trigger').hover();
-  await expect(overlay.locator('#suspect-link')).toBeVisible();
-  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/suspected-downgrade-108-reload-en.png') });
+  // The live capture of the same answer found no reroute, so it does not stand in: the reload keeps its own result.
+  await expect(overlay.locator('.status')).toHaveText('未保存改派字段');
+  await expect(overlay.locator('.probe')).not.toContainText('判定来自');
+  await expect(overlay.locator('.probe')).not.toContainText('实时来源');
+  await expect(overlay.locator('.probe')).toContainText('gpt-5-6-pro');
+  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/server-match-111-reload-linked-zh.png') });
+  await settings.evaluate(async () => chrome.runtime.sendMessage({ type: 'route:update-settings', settings: { uiLanguage: 'en' } }));
+  await expect(overlay.locator('.status')).toHaveText('Field not saved');
+  await Promise.all([settings.close(), page.close()]);
+});
+
+test('shows the live reroute on a reload of the same answer in another tab', async () => {
+  const settings = await context.newPage();
+  await settings.goto(`chrome-extension://${extensionId}/ui/options/index.html`);
+  await settings.evaluate(async () => {
+    await chrome.runtime.sendMessage({ type: 'route:update-settings', settings: {
+      uiLanguage: 'zh', overlayEnabled: true, overlayMode: 'full', captureMode: 'live'
+    } });
+    await chrome.runtime.sendMessage({ type: 'route:clear' });
+  });
+  const record = JSON.stringify({ current_node: 'assistant-reroute', mapping: {
+    'user-reroute': { parent: null, message: { id: 'user-reroute', author: { role: 'user' }, metadata: {} } },
+    // Saved conversations keep only the label and request_id: no resolved_model_slug.
+    'assistant-reroute': { parent: 'user-reroute', message: { id: 'assistant-reroute', author: { role: 'assistant' },
+      metadata: { model_slug: 'gpt-6-pro', request_id: 'req-reroute-live' } } }
+  } });
+  const livePage = await context.newPage();
+  await livePage.route('**/backend-api/f/conversation?reroute=live', (route) => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'data: {"type":"server_ste_metadata","metadata":{"model_slug":"gpt-6-pro","resolved_model_slug":"gpt-6-mini","request_id":"req-reroute-live"}}\n\n' +
+      'data: {"message":{"author":{"role":"assistant"},"metadata":{"model_slug":"gpt-6-pro","request_id":"req-reroute-live"}}}\n\n' +
+      'data: [DONE]\n\n'
+  }));
+  await livePage.goto('http://127.0.0.1:43996/c/e2e-conversation');
+  await livePage.evaluate(async () => {
+    await window.fetch('/backend-api/f/conversation?reroute=live', {
+      method: 'POST', body: JSON.stringify({ model: 'gpt-6-pro', conversation_id: 'e2e-conversation' })
+    }).then((response) => response.text());
+  });
+  await expect.poll(() => worker.evaluate(async () => {
+    const results = (await chrome.storage.local.get('routeInspectorLiveResultsV1')).routeInspectorLiveResultsV1 as
+      Array<{ conversationId: string; requestId: string; verdict: string; routeModel: string }> | undefined;
+    const result = results?.[0];
+    return result && `${result.conversationId}:${result.requestId}:${result.verdict}:${result.routeModel}`;
+  })).toBe('e2e-conversation:req-reroute-live:mismatch:gpt-6-mini');
+  await livePage.close();
+
+  await settings.evaluate(async () => chrome.runtime.sendMessage({ type: 'route:update-settings', settings: { captureMode: 'reload' } }));
+  const page = await context.newPage();
+  await page.route('**/backend-api/conversations/e2e-conversation?include_has_versions=true&num_turns=100', (route) => route.fulfill({
+    contentType: 'application/json', body: record
+  }));
+  await page.goto('http://127.0.0.1:43996/c/e2e-conversation');
+  await page.evaluate(() => localStorage.setItem('route-fixture-reload', '1'));
+  await page.reload();
+  await expect.poll(() => worker.evaluate(async (key) => {
+    const state = (await chrome.storage.local.get(key))[key] as {
+      turns: Array<{ captureMode: string; verdict: string; requestId: string | null; liveResult?: { verdict: string } }>;
+    };
+    const reload = state.turns.find((turn) => turn.captureMode === 'reload' && turn.requestId === 'req-reroute-live');
+    return reload && `${reload.verdict}:${reload.liveResult?.verdict}`;
+  }, storageKey)).toBe('unknown:mismatch');
+  const overlay = page.locator('#chatgpt-route-inspector-root');
+  // Everything taken from the live capture says so; the reload's own source is listed apart.
+  await expect(overlay.locator('.status')).toHaveText('实时检测到改派');
+  await expect(overlay.locator('.hint')).toHaveText(/^判定来自 \S+ \S+ 的实时捕获，不是本次重载$/);
+  await expect(overlay.locator('.probe')).toContainText('gpt-6-mini');
+  await expect(overlay.locator('.probe')).toContainText('gpt-6-pro');
+  const overlayText = await overlay.locator('.probe').innerText();
+  expect(overlayText).toMatch(/实时请求模型\s*gpt-6-pro/);
+  expect(overlayText).toMatch(/实时响应路由\s*gpt-6-mini/);
+  expect(overlayText).toMatch(/实时来源\s*resolved_model_slug/);
+  expect(overlayText).toMatch(/重载来源\s*assistant\.metadata\.model_slug/);
+  expect(overlayText).not.toMatch(/响应来源/);
+  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/reroute-111-reload-linked-zh.png') });
+
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/ui/popup/index.html`);
+  await page.bringToFront();
+  await popup.reload();
+  await expect(popup.locator('.verdict-line b')).toHaveText('检测到改派（实时捕获时）');
+  await expect(popup.locator('#hero')).toContainText('GPT 6 mini');
+  const heroText = await popup.locator('#hero').innerText();
+  expect(heroText).toMatch(/实时响应路由\s*GPT 6 mini/);
+  expect(heroText).toMatch(/实时来源\s*resolved_model_slug/);
+  expect(heroText).toMatch(/重载来源\s*assistant\.metadata\.model_slug/);
+  await popup.close();
+
+  const dashboard = await context.newPage();
+  await dashboard.setViewportSize({ width: 2560, height: 1300 });
+  await dashboard.goto(`chrome-extension://${extensionId}/ui/dashboard/index.html`);
+  const reloadRow = dashboard.locator('#rows tr').filter({ hasText: '会话重载' }).first();
+  await expect(reloadRow.locator('td').nth(5)).toHaveText('检测到改派（实时捕获时）');
+  await expect(reloadRow.locator('td').nth(4)).toHaveText('GPT 6 mini');
+  await reloadRow.click();
+  await expect(dashboard.locator('body')).toContainText('实时捕获结果');
+  await expect(dashboard.locator('body')).toContainText('实时响应路由');
+  const detailText = await dashboard.locator('.evidence-list').innerText();
+  // The reload's own rows list only its own fields; the reroute appears only in the live rows.
+  expect(detailText).toMatch(/实时响应路由\s*gpt-6-mini/);
+  expect(detailText).toMatch(/响应来源\s*assistant\.metadata\.model_slug/);
+  expect(detailText).toMatch(/请求模型\s*重载不提供/);
+  await dashboard.screenshot({ path: path.join(root, 'output/playwright/reroute-111-dashboard-zh.png') });
+  await dashboard.close();
+
+  await settings.evaluate(async () => {
+    await chrome.runtime.sendMessage({ type: 'route:update-settings', settings: { uiLanguage: 'en' } });
+    await chrome.runtime.sendMessage({ type: 'route:clear' });
+  });
+  // Clearing history also clears the live results, so the same reload no longer links.
+  await expect.poll(() => worker.evaluate(async () =>
+    ((await chrome.storage.local.get('routeInspectorLiveResultsV1')).routeInspectorLiveResultsV1 as unknown[] | undefined)?.length ?? 0
+  )).toBe(0);
+  await page.evaluate(() => localStorage.setItem('route-fixture-reload', '1'));
+  await page.reload();
+  await expect.poll(() => worker.evaluate(async (key) => {
+    const state = (await chrome.storage.local.get(key))[key] as { turns: Array<{ captureMode: string; verdict: string; liveResult?: unknown }> };
+    const reload = state.turns.find((turn) => turn.captureMode === 'reload');
+    return reload && `${reload.verdict}:${reload.liveResult === undefined}`;
+  }, storageKey)).toBe('unknown:true');
+  await expect(overlay.locator('.status')).toHaveText('Field not saved');
+  await expect(overlay.locator('.hint')).toHaveText('Uses the saved reroute field; else a live reroute.');
   await Promise.all([settings.close(), page.close()]);
 });
 
@@ -499,7 +545,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     } | undefined;
     const live = state?.turns?.find((turn) => turn.captureMode === 'live');
     return live ? `${live.verdict}:${live.routeModel}:${live.modelLabel}:${live.sources?.join('+')}` : 'missing';
-  }, storageKey)).toBe('conflict:null:gpt-5-6-pro:page_fetch+page_websocket');
+  }, storageKey)).toBe('mismatch:gpt-5-5-mini:gpt-5-6-pro:page_fetch+page_websocket');
 
   await expect.poll(async () => worker.evaluate(async (key) => {
     const state = (await chrome.storage.local.get(key))[key] as {
@@ -515,7 +561,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   expect(stored).not.toMatch(/SECRET_PROMPT|SECRET_ANSWER|HANDOFF_SECRET|PRIVATE_POW_SEED|PRIVATE_POW_FINGERPRINT|PRIVATE_PREPARE_TOKEN|PRIVATE_TURNSTILE_PAYLOAD|private\.pdf|confidence|effectiveModel/i);
 
   let overlayText = await overlay.evaluate((element) => element.shadowRoot?.textContent ?? '');
-  expect(overlayText).toContain('路由字段冲突');
+  expect(overlayText).toContain('检测到改派');
   expect(overlayText).toContain('resolved_model_slug');
   expect(overlayText).toContain('PoW 难度');
   expect(overlayText).toContain('063556（406870）');
@@ -556,11 +602,15 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   }, [
     '等待下一次回答',
     '等待刷新会话',
-    '路由正常',
-    '检测到路由错配',
+    '服务器报告一致',
+    '未发现改派字段',
+    '检测到改派',
+    '实时检测到改派',
     '路由字段冲突',
     '已读取响应路由',
-    '仅取得模型标签',
+    '等待服务器报告',
+    '未取得服务器报告',
+    '未保存改派字段',
     '未取得实际路由',
     '正在捕获'
   ]);
@@ -638,7 +688,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   }, storageKey)).toBe('compact:true:live');
   overlayText = await overlay.evaluate((element) => element.shadowRoot?.textContent ?? '');
   expect(overlayText).toContain('gpt-5-6-pro');
-  expect(overlayText).toContain('路由字段冲突');
+  expect(overlayText).toContain('gpt-5-5-mini');
   expect(overlayText).toContain('063556');
   expect(overlayText).toContain('|');
   expect(overlayText).toContain('406870');
@@ -687,7 +737,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     return `${current?.settings?.overlayMode}:${current?.settings?.overlayMinimized}:${current?.settings?.captureMode}`;
   }, storageKey)).toBe('mini:true:live');
   const miniText = await overlay.locator('.mini-hit').textContent();
-  expect(miniText).toContain('路由字段冲突');
+  expect(miniText).toContain('gpt-5-5-mini');
   expect(miniText).toContain('406870');
   expect(miniText).not.toContain('请求模型');
   expect(miniText).not.toContain('响应路由');
@@ -836,7 +886,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   const untouchedOverlayHost = untouchedTab.locator('#chatgpt-route-inspector-root');
   const untouchedOverlay = await untouchedOverlayHost.evaluate((element) => element.shadowRoot?.textContent ?? '');
   expect(untouchedOverlay).toContain('等待下一次回答');
-  expect(untouchedOverlay).not.toContain('检测到路由错配');
+  expect(untouchedOverlay).not.toContain('检测到改派');
   await expect.poll(() => untouchedOverlayHost.evaluate((element) => {
     const status = element.shadowRoot?.querySelector<HTMLElement>('.status');
     if (!status) return null;
@@ -866,7 +916,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
       text: hint.textContent,
       whiteSpace: style.whiteSpace
     };
-  })).toEqual({ fits: true, singleLine: true, text: '刷新当前会话，读取响应路由。', whiteSpace: 'nowrap' });
+  })).toEqual({ fits: true, singleLine: true, text: '会话存有改派字段时按它判断；未保存时显示实时检测到的改派。', whiteSpace: 'nowrap' });
 
   const domFallbackTab = await context.newPage();
   await domFallbackTab.goto('http://127.0.0.1:43996/c/dom-only-conversation');
@@ -887,8 +937,9 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   await projectReloadTab.reload();
   const projectOverlay = projectReloadTab.locator('#chatgpt-route-inspector-root');
   await expect(projectOverlay).toHaveCount(1);
+  // The saved resolved_model_slug differs from the answer label: the reload judges it rerouted.
   await expect.poll(() => projectOverlay.evaluate((element) => element.shadowRoot?.textContent ?? ''))
-    .toContain('路由字段冲突');
+    .toContain('检测到改派');
   await expect.poll(() => projectOverlay.evaluate((element) => element.shadowRoot?.textContent ?? ''))
     .toContain('resolved_model_slug');
   await projectReloadTab.close();
@@ -903,7 +954,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     } | undefined;
     const reload = state?.turns?.find((turn) => turn.captureMode === 'reload');
     return reload ? `${reload.routeModel}:${reload.modelLabel}:${reload.verdict}:${reload.sources?.join('+')}` : 'missing';
-  }, storageKey)).toBe('null:gpt-5-6-pro:conflict:conversation_record');
+    // The saved resolved_model_slug (gpt-5-5-mini) differs from the answer label: rerouted.
+  }, storageKey)).toBe('gpt-5-5-mini:gpt-5-6-pro:mismatch:conversation_record');
   await page.waitForTimeout(1400);
   expect(await worker.evaluate(async (key) => {
     const state = (await chrome.storage.local.get(key))[key] as {
@@ -917,7 +969,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   }, storageKey)).toEqual({ latest: 'conversation_record', domFallbackCount: 1 });
 
   overlayText = await overlay.evaluate((element) => element.shadowRoot?.textContent ?? '');
-  expect(overlayText).toContain('路由字段冲突');
+  expect(overlayText).toContain('检测到改派');
+  expect(overlayText).toContain('gpt-5-5-mini');
   expect(overlayText).toContain('重载不提供');
   expect(overlayText).toContain('resolved_model_slug');
   expect(overlayText).toContain('gpt-5-6-pro');
@@ -973,15 +1026,15 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   // extension tab, so bring the ChatGPT fixture back to the foreground before reloading it.
   await page.bringToFront();
   await popup.reload();
-  await expect(popup.locator('.route-model strong').last()).toHaveText('路由字段冲突');
-  await expect(popup.locator('.verdict-line b')).toHaveText('路由字段冲突');
+  await expect(popup.locator('.route-model strong').last()).toHaveText('GPT 5.5 mini');
+  await expect(popup.locator('.verdict-line b')).toHaveText('检测到改派');
   await expect(popup.getByText('重载不提供')).toBeVisible();
   await expect(popup.getByText('会话重载').first()).toBeVisible();
   await expect(popup.locator('#pow-hex')).toHaveText('063556');
   await expect(popup.locator('#pow-decimal')).toHaveText('406870');
   await expect(popup.locator('#footer-machine')).toBeVisible();
   await expect(popup.locator('.toast')).toHaveCount(0);
-  await expect(popup.locator('#mode-hint')).toHaveText('刷新当前会话，读取响应路由。');
+  await expect(popup.locator('#mode-hint')).toHaveText('会话存有改派字段时按它判断；未保存时显示实时检测到的改派。');
   await expect.poll(() => popup.locator('#mode-hint').evaluate((hint) => {
     const style = getComputedStyle(hint);
     return {
@@ -1061,7 +1114,7 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
     return state.turns.filter((turn) => turn.conversationId === 'spa-conversation-b').map((turn) => turn.modelLabel);
   }, storageKey)).toEqual(['gpt-5-5-instant']);
   overlayText = await overlay.evaluate((element) => element.shadowRoot?.textContent ?? '');
-  expect(overlayText).toContain('已读取响应路由');
+  expect(overlayText).toContain('未保存改派字段');
   expect(overlayText).toContain('gpt-5-5-instant');
   expect(overlayText).not.toContain('gpt-5-5-mini');
 
@@ -1110,10 +1163,10 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
 
   await popup.locator('[data-language="en"]').click();
   await expect(popup.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(popup.getByText('Route captured')).toBeVisible();
+  await expect(popup.getByText('Field not saved')).toBeVisible();
   await expect(dashboard.getByText('Route diagnostics')).toBeVisible();
   await expect.poll(async () => overlay.evaluate((element) => element.shadowRoot?.textContent ?? ''))
-    .toContain('Route captured');
+    .toContain('Field not saved');
   await expect.poll(async () => untouchedOverlayHost.evaluate((element) => element.shadowRoot?.textContent ?? ''))
     .toContain('Awaiting reload');
   const englishRegularViewport = page.viewportSize();
@@ -1154,11 +1207,15 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   }, [
     'Awaiting answer',
     'Awaiting reload',
-    'Route normal',
-    'Route mismatch',
+    'Server matches',
+    'No reroute field',
+    'Rerouted',
+    'Live: Rerouted',
     'Route conflict',
     'Route captured',
-    'Label only',
+    'Awaiting server',
+    'No server report',
+    'Field not saved',
     'Route missing',
     'Capturing'
   ]);
@@ -1189,8 +1246,8 @@ test('keeps live and reload captures distinct and stores no chat text', async ()
   // Revisit the matching conversation and make a new request; old live history stays hidden.
   await page.evaluate(() => history.pushState({}, '', '/c/e2e-conversation'));
   await page.locator('#ask').click();
-  await expect(popup.locator('.route-model strong').last()).toHaveText('Route conflict');
-  await expect(popup.locator('.verdict-line b')).toHaveText('Route conflict');
+  await expect(popup.locator('.route-model strong').last()).toHaveText('GPT 5.5 mini');
+  await expect(popup.locator('.verdict-line b')).toHaveText('Rerouted');
   const adapterValue = popup.getByText('page_fetch+page_websocket');
   await expect(adapterValue).toBeVisible();
   await expect.poll(() => adapterValue.evaluate((element) => ({
@@ -1324,12 +1381,13 @@ test('captures delta metadata through real fetch chunks and interleaved WebSocke
     }, { key: storageKey, variant })).toEqual({
       phase: 'completed', label: 'gpt-6-pro', server: 'gpt-6-pro',
       resolved: variant === 'missing-resolved' ? null : variant === 'conflict' ? 'gpt-5-5-mini' : 'gpt-6-pro',
-      verdict: variant === 'conflict' ? 'conflict' : variant === 'missing-resolved' ? 'suspected_downgrade' : 'normal'
+      // resolved_model_slug decides when present, even though server_ste_metadata still says Pro.
+      verdict: variant === 'conflict' ? 'mismatch' : 'normal'
     });
     if (variant === 'missing-resolved') {
       const status = page.locator('#chatgpt-route-inspector-root').locator('.status');
-      await expect(status).toHaveText('Possible downgrade');
-      await expect(status).toHaveCSS('color', 'rgb(244, 228, 94)');
+      await expect(status).toHaveText('No reroute field');
+      await expect(page.locator('#chatgpt-route-inspector-root').locator('#suspect-trigger')).toHaveCount(0);
       await expect(page.locator('#chatgpt-route-inspector-root').locator('#notice-star')).toHaveCount(0);
     }
   }
@@ -1349,7 +1407,23 @@ test('captures delta metadata through real fetch chunks and interleaved WebSocke
     };
     const turn = current.turns.find((item) => item.conversationId === 'conv-unsupported');
     return turn && { phase: turn.phase, error: turn.errorCode };
-  }, storageKey)).toEqual({ phase: 'failed', error: 'stream_parse_failed' });
+  }, storageKey)).toEqual({ phase: 'failed', error: 'stream_parse_failed:unsupported_delta_encoding' });
+  // A parser failure still keeps the full field inventory, server report included, and no answer text.
+  await expect.poll(() => worker.evaluate(async (key) => {
+    const current = (await chrome.storage.local.get(key))[key] as {
+      turns: Array<{ conversationId: string; captureId: string; rawFieldCount?: number }>;
+    };
+    const turn = current.turns.find((item) => item.conversationId === 'conv-unsupported');
+    if (!turn) return null;
+    const rawKey = `routeInspectorRawV1:${turn.captureId}`;
+    const raw = (await chrome.storage.local.get(rawKey))[rawKey] as { paths: Record<string, unknown[]> } | undefined;
+    return raw && {
+      counted: (turn.rawFieldCount ?? 0) > 0,
+      server: raw.paths['stream:delta[server_ste_metadata].metadata.model_slug'],
+      requestModel: raw.paths['request.model'],
+      text: JSON.stringify(raw).includes('SECRET')
+    };
+  }, storageKey)).toEqual({ counted: true, server: ['gpt-6-pro'], requestModel: ['gpt-6-pro'], text: false });
 
   const encode = (topic: string, value: unknown) => JSON.stringify([{
     topic_id: topic, payload: { payload: { encoded_item: `event: delta\ndata: ${JSON.stringify(value)}\n\n` } }
@@ -1407,6 +1481,32 @@ test('captures delta metadata through real fetch chunks and interleaved WebSocke
     phase: 'completed', verdict: 'normal', sources: ['page_fetch', 'page_websocket'] });
   const stored = await worker.evaluate(async (key) => JSON.stringify((await chrome.storage.local.get(key))[key]), storageKey);
   expect(stored).not.toMatch(/SECRET_DELTA|untrusted-user-label|wrong-topic-model|ws-assistant/);
+
+  // The WebSocket continuation joins the same inventory; other topics and answer text stay out.
+  const wsTurn = await worker.evaluate(async (key) => {
+    const current = (await chrome.storage.local.get(key))[key] as { turns: Array<{ requestId: string; captureId: string; rawFieldCount?: number }> };
+    const turn = current.turns.find((item) => item.requestId === 'req-ws-delta')!;
+    const rawKey = `routeInspectorRawV1:${turn.captureId}`;
+    return { captureId: turn.captureId, count: turn.rawFieldCount ?? 0,
+      raw: (await chrome.storage.local.get(rawKey))[rawKey] as { paths: Record<string, unknown[]> } };
+  }, storageKey);
+  expect(wsTurn.raw.paths['ws:delta.message.metadata.resolved_model_slug']).toEqual(['gpt-6-pro']);
+  expect(wsTurn.raw.paths['ws:message[server_ste_metadata].metadata.model_slug']).toEqual(['gpt-6-pro']);
+  expect(JSON.stringify(wsTurn.raw)).not.toMatch(/SECRET|untrusted-user-label|wrong-topic-model/);
+
+  // The dashboard shows the inventory on demand, collapsed by default and filterable.
+  const dashboard = await context.newPage();
+  await dashboard.goto(`chrome-extension://${extensionId}/ui/dashboard/index.html`);
+  await dashboard.locator(`tr[data-id="${wsTurn.captureId}"]`).click();
+  const rawSection = dashboard.locator('#detail .raw-fields');
+  await expect(rawSection.locator('summary')).toContainText(String(wsTurn.count));
+  await expect(rawSection.locator('.raw-list')).toHaveCount(0);
+  await rawSection.locator('summary').click();
+  await expect(rawSection.locator('.raw-list')).toContainText('ws:delta.message.metadata.resolved_model_slug');
+  await rawSection.locator('.raw-filter').fill('server_ste');
+  await expect(rawSection.locator('.raw-list')).not.toContainText('request.model');
+  await expect(rawSection.locator('.raw-list')).toContainText('[server_ste_metadata]');
+  await dashboard.close();
   await page.close();
   await popup.close();
 });
@@ -1442,8 +1542,8 @@ test('aligns diagnostic evidence fields without adding PoW', async () => {
     await chrome.runtime.sendMessage({ type: 'route:clear' });
     await chrome.runtime.sendMessage({ type: 'route:observation', observation: {
       captureId: 'detail-conflict', source: 'page_fetch', captureMode: 'live', phase: 'completed', observedAt: time, startedAt: time,
-      requestedModel: 'gpt-pro', resolvedModelSlug: 'gpt-pro', serverModelSlug: 'gpt-mini',
-      responseModelSlug: 'gpt-pro', domModelSlug: 'gpt-pro', planType: 'pro', thinkingEffort: 'max', fastConvo: true,
+      requestedModel: 'gpt-pro', resolvedModelSlug: 'gpt-pro', serverModelSlug: 'gpt-pro',
+      responseModelSlug: 'gpt-mini', domModelSlug: 'gpt-mini', planType: 'pro', thinkingEffort: 'max', fastConvo: true,
       requestId: 'detail-request'
     } });
   });
@@ -1519,7 +1619,7 @@ test('shows only GPT-5.6 and GPT-5.5 auto reasoning in the dashboard, popup and 
   const samples = [
     { id: 'auto-55', requested: 'gpt-5-5', route: 'gpt-5-5-auto-thinking', label: 'gpt-5-5-thinking', verdict: 'auto_reasoning' },
     { id: 'auto-54', requested: 'gpt-5-6', route: 'gpt-5-4-auto-thinking', label: null, verdict: 'mismatch' },
-    { id: 'auto-54-conflict', requested: 'gpt-5-6', route: 'gpt-5-4-auto-thinking', label: 'gpt-5-6-thinking', verdict: 'conflict' },
+    { id: 'auto-54-conflict', requested: 'gpt-5-6', route: 'gpt-5-4-auto-thinking', label: 'gpt-5-6-thinking', verdict: 'mismatch' },
     { id: 'normal', requested: 'gpt-5-6-thinking', route: 'gpt-5-6-thinking', label: 'gpt-5-6-thinking', verdict: 'normal' },
     { id: 'auto-56', requested: 'gpt-5-6', route: 'gpt-5-6-auto-thinking', label: 'gpt-5-6-thinking', verdict: 'auto_reasoning' }
   ];
@@ -1544,12 +1644,16 @@ test('shows only GPT-5.6 and GPT-5.5 auto reasoning in the dashboard, popup and 
     }, sample);
     await expect.poll(() => worker.evaluate(async ({ key, id }) => {
       const state = (await chrome.storage.local.get(key))[key];
-      return state.turns.find((turn: { requestId: string }) => turn.requestId === `preview-${id}`)?.verdict;
-    }, { key: storageKey, id: sample.id })).toBe(sample.verdict);
+      const turn = state.turns.find((item: { requestId: string }) => item.requestId === `preview-${id}`);
+      return turn && `${turn.phase}:${turn.verdict}`;
+    }, { key: storageKey, id: sample.id })).toBe(`completed:${sample.verdict}`);
   }
   await expect(overlay.locator('.status')).toHaveText('自动推理');
   await expect(overlay.locator('.status')).toHaveCSS('color', 'rgb(117, 197, 216)');
-  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output', 'playwright', 'auto-reasoning-overlay-zh.png') });
+  // The overlay re-renders on each stored update; retry if a late update replaces the node mid-capture.
+  await expect(async () => {
+    await overlay.locator('.probe').screenshot({ path: path.join(root, 'output', 'playwright', 'auto-reasoning-overlay-zh.png') });
+  }).toPass({ timeout: 5000 });
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({})).find((tab) => tab.url?.endsWith('/delta-fixture'))!.id!);
   await expect.poll(() => worker.evaluate((tabId) => chrome.action.getBadgeText({ tabId }), tabId)).toBe('AUTO');
 
@@ -1947,4 +2051,146 @@ test('rejects stale UI snapshots, keeps overlay nodes stable, and blocks post-cl
   await expect(options.locator('#toast')).not.toHaveClass(/show/);
   expect(errors).toEqual([]);
   await Promise.all([options.close(), popup.close(), dashboard.close(), page.close()]);
+});
+
+
+test('asks to reload a ChatGPT tab that was open before installation', async () => {
+  // Install after the page is open through CDP, the state a user is in right after installing from the store.
+  const installProfile = await mkdtemp(path.join(tmpdir(), 'route-inspector-install-'));
+  const installContext = await chromium.launchPersistentContext(installProfile, {
+    executablePath: await findExtensionCapableChromium(),
+    headless: true,
+    args: ['--enable-unsafe-extension-debugging'],
+    ignoreDefaultArgs: ['--disable-extensions']
+  });
+  try {
+    const page = await installContext.newPage();
+    await page.goto('http://127.0.0.1:43996/c/e2e-conversation');
+    const cdp = await installContext.browser()!.newBrowserCDPSession();
+    const { id } = await cdp.send('Extensions.loadUnpacked' as never, { path: extensionPath } as never) as { id: string };
+    await expect.poll(() => installContext.pages().find((candidate) => candidate.url().endsWith('/ui/onboarding/index.html'))?.locator('.onboarding-refresh-note').textContent())
+      .toMatch(/安装前已经打开的 ChatGPT 页面需要刷新一次|open before installation need to be reloaded once/);
+    // A real action popup reads the underlying active tab, so foreground the fixture before loading it.
+    const openPopup = async () => {
+      const popup = await installContext.newPage();
+      await popup.setViewportSize({ width: 640, height: 600 });
+      await popup.goto(`chrome-extension://${id}/ui/popup/index.html`);
+      await page.bringToFront();
+      await popup.reload();
+      return popup;
+    };
+
+    const stale = await openPopup();
+    await expect(page.locator('#chatgpt-route-inspector-root')).toHaveCount(0);
+    await expect(stale.locator('#page-notice')).toBeVisible();
+    await expect(stale.locator('#page-notice-text')).toHaveText(/尚未连接扩展|not connected yet/);
+    await expect(stale.locator('#capture-status')).toHaveText(/页面未连接|Page not connected/);
+    await expect(stale.locator('#footer-status')).toHaveText(/页面未连接|Page not connected/);
+    await stale.locator('[data-language="zh"]').click();
+    await expect(stale.locator('#page-notice-text')).toHaveText('此页面尚未连接扩展。请先刷新；若仍无法捕获，再检查扩展的网站访问权限。');
+    await expectPopupFits(stale);
+    await stale.screenshot({ path: path.join(root, 'output', 'playwright', 'popup-reload-needed.png'), fullPage: true });
+    await Promise.all([page.waitForEvent('load'), stale.locator('#page-refresh').click()]);
+
+    const reconnected = await openPopup();
+    await expect(page.locator('#chatgpt-route-inspector-root')).toHaveCount(1);
+    await expect(reconnected.locator('#page-notice')).toBeHidden();
+    await expect(reconnected.locator('#capture-status')).toHaveText('实时监听');
+  } finally {
+    await installContext.close();
+    await rm(installProfile, { recursive: true, force: true });
+  }
+});
+
+test('reloads an on-click page without mistaking temporary access for missing permission', async () => {
+  const permissionProfile = await mkdtemp(path.join(tmpdir(), 'route-inspector-permission-'));
+  const permissionContext = await chromium.launchPersistentContext(permissionProfile, {
+    executablePath: await findExtensionCapableChromium(),
+    headless: true,
+    args: ['--enable-unsafe-extension-debugging'],
+    ignoreDefaultArgs: ['--disable-extensions']
+  });
+  try {
+    await permissionContext.route('https://**/*', (route) => route.abort());
+    const page = await permissionContext.newPage();
+    await page.goto('http://127.0.0.1:43996/delta-fixture');
+    const cdp = await permissionContext.browser()!.newBrowserCDPSession();
+    const { id } = await cdp.send('Extensions.loadUnpacked' as never, { path: extensionPath } as never) as { id: string };
+    const permissionWorker = permissionContext.serviceWorkers().find((candidate) => candidate.url().startsWith(`chrome-extension://${id}/`))
+      ?? await permissionContext.waitForEvent('serviceworker');
+    await expect.poll(() => permissionContext.pages().find((candidate) => candidate.url().endsWith('/ui/onboarding/index.html'))).toBeTruthy();
+    await permissionContext.pages().find((candidate) => candidate.url().endsWith('/ui/onboarding/index.html'))!.close();
+
+    // Set the browser's real on-click state; do not mock Chrome permissions or the bridge.
+    const manager = await permissionContext.newPage();
+    await manager.goto(`chrome://extensions/?id=${id}`);
+    const automaticName = /自动允许访问以下网站|Automatically allow access/;
+    const automaticAccess = manager.getByRole('switch', { name: automaticName })
+      .or(manager.getByRole('button', { name: automaticName }));
+    await automaticAccess.waitFor();
+    if (await automaticAccess.getAttribute('aria-checked') === 'true' || await automaticAccess.getAttribute('aria-pressed') === 'true') {
+      await automaticAccess.click();
+    }
+    const siteAccess = manager.getByRole('switch', { name: 'http://127.0.0.1/*', exact: true })
+      .or(manager.getByRole('button', { name: 'http://127.0.0.1/*', exact: true }));
+    if (await siteAccess.getAttribute('aria-checked') === 'true' || await siteAccess.getAttribute('aria-pressed') === 'true') {
+      await siteAccess.click();
+    }
+    await manager.close();
+    await page.reload();
+    await page.bringToFront();
+    const hasPersistentAccess = () => permissionWorker.evaluate(() => chrome.permissions.contains({ origins: ['http://127.0.0.1/*'] }));
+    await expect.poll(hasPersistentAccess).toBe(false);
+    await expect(page.locator('#chatgpt-route-inspector-root')).toHaveCount(0);
+
+    const { targetInfos } = await cdp.send('Target.getTargets', { filter: [{ type: 'tab', exclude: false }] });
+    const target = targetInfos.find((candidate) => candidate.type === 'tab' && candidate.url === page.url());
+    expect(target).toBeTruthy();
+    await cdp.send('Extensions.triggerAction' as never, { id, targetId: target!.targetId } as never);
+    await expect.poll(() => permissionWorker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url)).toBe(page.url());
+    await expect.poll(hasPersistentAccess).toBe(false);
+
+    // Native browser permission UI may intercept the action. Render the same popup
+    // document against the real active tab, as in the installation regression above.
+    const openPopup = async () => {
+      const popup = await permissionContext.newPage();
+      await popup.setViewportSize({ width: 640, height: 600 });
+      await popup.goto(`chrome-extension://${id}/ui/popup/index.html`);
+      await page.bringToFront();
+      await popup.reload();
+      return popup;
+    };
+    const stale = await openPopup();
+    await expect(stale.locator('#page-notice')).toBeVisible();
+    await expect(stale.locator('#page-notice-text')).toHaveText(/尚未连接扩展|not connected yet/);
+    await expect(stale.locator('#page-notice-text')).not.toContainText(/Chrome 未允许|Chrome has not allowed/);
+    await stale.locator('[data-language="en"]').click();
+    await expect(stale.locator('#page-notice-text')).toHaveText("This page is not connected yet. Reload it first. If capture still fails, check the extension's site access.");
+    await expectPopupFits(stale);
+    await stale.screenshot({ path: test.info().outputPath('temporary-access-before-refresh.png') });
+    await Promise.all([page.waitForEvent('load'), stale.locator('#page-refresh').click()]);
+
+    await expect(page.locator('#chatgpt-route-inspector-root')).toHaveCount(1);
+    const reconnected = await openPopup();
+    await expect(reconnected.locator('#page-notice')).toBeHidden();
+    await expect(reconnected.locator('#capture-status')).toHaveText('Live capture');
+    await expect.poll(hasPersistentAccess).toBe(false);
+    await page.evaluate(async () => {
+      const response = await fetch('/backend-api/f/conversation?delta=normal', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-6-pro', conversation_id: 'conv-normal' })
+      });
+      await response.text();
+    });
+    await expect(page.locator('#chatgpt-route-inspector-root .route .model b')).toHaveText(['gpt-6-pro', 'gpt-6-pro']);
+    await expect(reconnected.locator('.route-model strong')).toHaveText(['GPT 6 Pro', 'GPT 6 Pro']);
+    await expect(reconnected.locator('#metrics')).toContainText('page_fetch');
+    await reconnected.screenshot({ path: test.info().outputPath('temporary-access-captured.png') });
+  } finally {
+    await permissionContext.close();
+    const resolvedProfile = path.resolve(permissionProfile);
+    if (resolvedProfile.startsWith(`${path.resolve(tmpdir())}${path.sep}`) && path.basename(resolvedProfile).startsWith('route-inspector-permission-')) {
+      await rm(resolvedProfile, { recursive: true, force: true });
+    }
+  }
 });

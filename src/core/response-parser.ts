@@ -1,3 +1,4 @@
+import { asRecord, nonEmptyString as stringValue } from './value';
 import { EMPTY_ROUTE_FIELDS, type RouteFields } from './types';
 import { SseDecoder, type DecodedSseEvent } from './sse-decoder';
 import { parseUsageQuota } from './usage-quota';
@@ -6,16 +7,6 @@ import { researchFromMetadata } from './research';
 import { sameTaskTurn, taskIdentity, type TaskIdentity } from './task-identity';
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
 
 function identifier(value: unknown): string | null {
   return stringValue(value) ?? stringValue(asRecord(value)?.id);
@@ -43,6 +34,7 @@ function extractMetadata(metadata: UnknownRecord, modelKind: 'assistant' | 'serv
     responseModelSlug: modelKind === 'assistant' ? model : null,
     serverModelSlug: modelKind === 'server' ? model : null,
     defaultModelSlug: stringValue(metadata.default_model_slug),
+    requestedModelExperience: stringValue(metadata.requested_model_experience),
     resolvedModelSlug: stringValue(metadata.resolved_model_slug),
     planType: stringValue(metadata.plan_type),
     requestId: stringValue(metadata.request_id),
@@ -117,6 +109,11 @@ export class ResponseStreamParser {
     this.decoder.finish(this.accept);
     return { ...this.fields };
   }
+
+  /** Events the decoder skipped at a size or complexity limit, by reason. */
+  skipped(): Record<string, number> {
+    return { ...this.decoder.skipped };
+  }
 }
 
 export function parseSseResponse(raw: string): RouteFields {
@@ -155,25 +152,52 @@ interface ConversationNode {
   parentId: string | null;
   role: string | null;
   fields: RouteFields;
+  /** Position in a flat `messages` record; mapping records have no order. */
+  index?: number;
 }
+
+/**
+ * How far back a turn is walked to its user message. Long Pro answers put hundreds of tool and
+ * sub-agent messages in one turn; the walk stops at the user message, and `visited` stops cycles.
+ */
+const MAX_TURN_MESSAGES = 20_000;
 
 function fieldsForAssistant(
   node: ConversationNode,
   nodesById: Map<string, ConversationNode>,
-  consumedParents?: Set<string>
+  consumedParents?: Set<string>,
+  ordered?: ConversationNode[]
 ): RouteFields {
   let fields = node.fields;
   let parentId = node.parentId;
+  let last = node;
+  let reachedUser = false;
   const visited = new Set<string>([node.key, node.messageId]);
-  for (let depth = 0; parentId && depth < 64; depth += 1) {
+  for (let depth = 0; parentId && depth < MAX_TURN_MESSAGES; depth += 1) {
     if (visited.has(parentId)) break;
     visited.add(parentId);
     const parent = nodesById.get(parentId);
     if (!parent) break;
     fields = mergeFields(parent.fields, fields);
     consumedParents?.add(parent.key);
-    if (parent.role === 'user') break;
+    last = parent;
+    if (parent.role === 'user') { reachedUser = true; break; }
     parentId = parent.parentId;
+  }
+  // A flat record can omit a message the chain passes through (the hidden tool call), which
+  // cuts the turn off from its user message. The list is chronological, so take the nearest
+  // earlier user message: the one the chain would have reached. Unlinked messages in between
+  // are not borrowed; they may belong to another round.
+  if (!reachedUser && ordered && last.index !== undefined) {
+    for (let index = last.index - 1; index >= 0 && index >= last.index - 256; index -= 1) {
+      const prior = ordered[index]!;
+      if (prior.role !== 'user') continue;
+      if (!visited.has(prior.key)) {
+        fields = mergeFields(prior.fields, fields);
+        consumedParents?.add(prior.key);
+      }
+      break;
+    }
   }
   // The visible recap may have a missing parent while its generated image is a
   // sibling. Inspect only exact same-round nodes; do not borrow ordinary route fields.
@@ -225,7 +249,8 @@ export function parseConversationRecord(value: unknown): RouteFields[] {
       messageId: stringValue(message?.id) ?? key,
       parentId: identifier(node?.parent) ?? identifier(message?.parent_id) ?? identifier(asRecord(message?.metadata)?.parent_id),
       role: stringValue(author?.role),
-      fields: message ? messageFields(message) : { ...EMPTY_ROUTE_FIELDS }
+      fields: message ? messageFields(message) : { ...EMPTY_ROUTE_FIELDS },
+      ...(mapping ? {} : { index: nodes.length })
     };
     nodes.push(parsed);
     nodesById.set(key, parsed);
@@ -236,7 +261,7 @@ export function parseConversationRecord(value: unknown): RouteFields[] {
   if (currentNodeId) {
     const assistant = activeAssistant(currentNodeId, nodesById);
     if (assistant) {
-      const fields = fieldsForAssistant(assistant, nodesById);
+      const fields = fieldsForAssistant(assistant, nodesById, undefined, mapping ? undefined : nodes);
       return hasModelEvidence(fields) ? [fields] : [];
     }
     // A paginated older page can reference a current node that is not part of that page.
@@ -247,7 +272,7 @@ export function parseConversationRecord(value: unknown): RouteFields[] {
   const grouped = new Map<string, RouteFields>();
   const consumedParents = new Set<string>();
   for (const node of nodes.filter((candidate) => candidate.role === 'assistant')) {
-    const fields = fieldsForAssistant(node, nodesById, consumedParents);
+    const fields = fieldsForAssistant(node, nodesById, consumedParents, mapping ? undefined : nodes);
     if (!hasModelEvidence(fields)) continue;
     const groupKey = fields.requestId ?? node.messageId ?? crypto.randomUUID();
     grouped.set(groupKey, mergeFields(grouped.get(groupKey) ?? { ...EMPTY_ROUTE_FIELDS }, fields));

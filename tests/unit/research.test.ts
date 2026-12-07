@@ -57,7 +57,7 @@ describe('Deep Research stages', () => {
   it.each([
     [{ server_ste_metadata: { model_slug: 'report-model' } }, 'report-model'],
     [{ model_slug: 'report-model' }, 'report-model'],
-    [{ resolved_model_slug: 'report-a', server_ste_metadata: { model_slug: 'report-b' } }, null],
+    [{ resolved_model_slug: 'report-a', server_ste_metadata: { model_slug: 'report-b' } }, 'report-a'],
     [{ resolved_model_slug: 'report-a', model_slug: 'report-b' }, null],
     [{}, null]
   ])('uses report-local evidence and fallback without borrowing the planner: %j', (metadata, expected) => {

@@ -40,6 +40,17 @@ The following example shows a request for `GPT 5.6 Pro` with a response route of
   <img src="docs/images/dashboard-en.png" width="100%" alt="ChatGPT Route Inspector English route diagnostics">
 </p>
 
+## ChatGPT page changes (2026.12)
+
+- In the GPT 6 live stream, `resolved_model_slug` appears only on reroutes and names the model that actually answered. `server_ste_metadata.model_slug` and the answer label always show the chosen model, even on reroutes.
+- Saved conversations sometimes keep `resolved_model_slug` and sometimes do not: 5.6 Pro answers keep it; GPT 6 answers since 2026-12 do not, rerouted ones included.
+
+## Extension changes
+
+- When `resolved_model_slug` is present it decides: the result reads “Server matches” if it equals the chosen model and “Rerouted” if it differs. A difference from the answer label or `server_ste_metadata.model_slug` no longer reads “Route conflict”. On a conversation reload, the chosen model is taken from the answer label.
+- Without `resolved_model_slug`, `server_ste_metadata.model_slug` is used: “Rerouted” if it differs from the requested model; “No reroute field” if it matches, instead of “Route normal”.
+- When the conversation does not save `resolved_model_slug`, a reload reads “Field not saved”. If the same answer was found rerouted when captured live, that live verdict is shown instead, marked live with its capture time.
+
 ## Features
 
 - **Live request inspection**: shows the requested model and response route for a newly sent message.
@@ -122,7 +133,7 @@ For a Chrome DevTools cross-check procedure, see the [Chrome manual verification
 
 See the [Privacy Policy](PRIVACY.md) for the complete data-handling disclosure.
 
-The extension stores only the data needed for route inspection, including model information, PoW difficulty, timestamps, duration, record sources, and extension settings.
+The extension stores only the data needed for route inspection, including model information, PoW difficulty, timestamps, duration, record sources, and extension settings, plus a list of live results for matching reloads (conversation ID, request ID, model names and verdict). Each record also keeps a field inventory (field names in the request, response stream and conversation record, with their short values), shown under “All fields” in the dashboard for diagnosing route changes; values of text, titles, links, search results, memory, attachments and file names, device and screen details, and credentials are never kept.
 
 It does not store or upload:
 

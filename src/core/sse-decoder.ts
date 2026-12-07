@@ -1,3 +1,4 @@
+import { asRecord as record } from './value';
 import { projectLimitsProgress } from './usage-quota';
 import { projectResearchWidgetState } from './research';
 
@@ -13,15 +14,12 @@ const KEYS = new Set([
   'name', 'recipient', 'system_hints', 'chatgpt_sdk', 'resource_name', 'invoked_resource', 'app_name',
   'widget_session_id', 'widget_state', 'report_message', 'image_gen_title', 'working_turn_id', 'turn_exchange_id',
   'id', 'parent', 'parent_id', 'conversation_id', 'model_slug', 'default_model_slug',
-  'resolved_model_slug', 'plan_type', 'request_id', 'tool_invoked', 'tool_name',
+  'resolved_model_slug', 'requested_model_experience', 'plan_type', 'request_id', 'tool_invoked', 'tool_name',
   'is_search', 'did_prompt_contain_image', 'fast_convo', 'limits_progress', 'feature_name', 'remaining', 'reset_after'
 ]);
 const OPERATIONS = new Set(['add', 'replace', 'append', 'remove', 'truncate', 'patch']);
-
-function record(value: unknown): RecordValue | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as RecordValue : null;
-}
+// Size and complexity limits protect the page; hitting one skips that event, not the stream.
+const SKIPPABLE = new Set(['stream_metadata_limit', 'stream_patch_limit']);
 
 // Keep only evidence and message identity. Never retain answer text, attachments or tokens.
 function project(value: unknown, depth = 0, budget = { nodes: 0 }): unknown {
@@ -64,8 +62,25 @@ export class SseDecoder {
   private eventName = '';
   private data: string[] = [];
   private dataLength = 0;
-  private previous: DeltaHeader = { channel: 0, path: '', op: 'add' };
+  // null after an event was dropped unread: its c/p/o header is unknown, so later events
+  // that inherit any part of it cannot be placed and are skipped until a full header arrives.
+  private previous: DeltaHeader | null = { channel: 0, path: '', op: 'add' };
   private channels = new Map<number, unknown>();
+  private discardingLine = false;
+  private discardingEvent = false;
+  /** Events skipped because of a limit, by reason. Kept for diagnosis; never contains content. */
+  readonly skipped: Record<string, number> = {};
+
+  private skip(reason: string): void {
+    this.skipped[reason] = (this.skipped[reason] ?? 0) + 1;
+  }
+
+  private dropOversizedEvent(): void {
+    if (!this.discardingEvent) this.skip('stream_event_too_large');
+    this.discardingEvent = true;
+    this.data = [];
+    this.dataLength = 0;
+  }
 
   push(text: string, onEvent: (event: DecodedSseEvent) => void): void {
     this.buffer += text;
@@ -77,24 +92,38 @@ export class SseDecoder {
       const line = this.buffer.slice(start, index);
       if (char === '\r' && this.buffer[index + 1] === '\n') index += 1;
       start = index + 1;
+      if (this.discardingLine) {
+        // The tail of a line already dropped as oversized.
+        this.discardingLine = false;
+        continue;
+      }
       this.line(line, onEvent);
     }
     this.buffer = this.buffer.slice(start);
-    if (this.buffer.length > MAX_EVENT_CHARS) throw new Error('stream_event_too_large');
+    if (this.buffer.length > MAX_EVENT_CHARS) {
+      this.buffer = '';
+      this.discardingLine = true;
+      this.dropOversizedEvent();
+    }
   }
 
   finish(onEvent: (event: DecodedSseEvent) => void): void {
-    if (this.buffer) this.line(this.buffer.replace(/\r$/, ''), onEvent);
+    if (this.buffer && !this.discardingLine) this.line(this.buffer.replace(/\r$/, ''), onEvent);
     this.buffer = '';
+    this.discardingLine = false;
     this.dispatch(onEvent);
   }
 
   private line(line: string, onEvent: (event: DecodedSseEvent) => void): void {
-    if (line.length > MAX_EVENT_CHARS) throw new Error('stream_event_too_large');
     if (line === '') {
       this.dispatch(onEvent);
       return;
     }
+    if (line.length > MAX_EVENT_CHARS) {
+      this.dropOversizedEvent();
+      return;
+    }
+    if (this.discardingEvent) return;
     if (line.startsWith(':')) return;
     const colon = line.indexOf(':');
     const field = colon < 0 ? line : line.slice(0, colon);
@@ -102,7 +131,10 @@ export class SseDecoder {
     if (field === 'event') this.eventName = value;
     if (field === 'data') {
       this.dataLength += value.length + 1;
-      if (this.dataLength > MAX_EVENT_CHARS) throw new Error('stream_event_too_large');
+      if (this.dataLength > MAX_EVENT_CHARS) {
+        this.dropOversizedEvent();
+        return;
+      }
       this.data.push(value);
     }
   }
@@ -110,9 +142,16 @@ export class SseDecoder {
   private dispatch(onEvent: (event: DecodedSseEvent) => void): void {
     const payload = this.data.join('\n');
     const name = this.eventName;
+    const dropped = this.discardingEvent;
     this.data = [];
     this.dataLength = 0;
     this.eventName = '';
+    this.discardingEvent = false;
+    if (dropped) {
+      // Only a delta stream inherits headers; a legacy stream has nothing to lose.
+      if (this.previous && (name === 'delta' || name === '')) this.previous = null;
+      return;
+    }
     if (!payload) return;
     if (payload === '[DONE]') {
       onEvent({ value: null, done: true });
@@ -142,23 +181,46 @@ export class SseDecoder {
     }
     const item = record(value);
     if (name === 'delta' && item && ('v' in item || 'o' in item || 'p' in item || 'c' in item)) {
-      value = this.delta(item);
+      try {
+        value = this.delta(item);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : '';
+        if (!SKIPPABLE.has(code) && code !== 'stream_header_lost') throw error;
+        this.skip(code);
+        return;
+      }
     }
     onEvent({ value, done: false });
   }
 
   private delta(item: RecordValue): unknown {
-    const channel = 'c' in item ? item.c : this.previous.channel;
-    const path = 'p' in item ? item.p : this.previous.path;
-    const op = 'o' in item ? item.o : this.previous.op;
+    const previous = this.previous;
+    if (!previous && !('c' in item && 'p' in item && 'o' in item)) throw new Error('stream_header_lost');
+    const channel = 'c' in item ? item.c : previous?.channel;
+    const path = 'p' in item ? item.p : previous?.path;
+    const op = 'o' in item ? item.o : previous?.op;
     if (typeof channel !== 'number' || !Number.isSafeInteger(channel) || channel < 0 ||
         typeof path !== 'string' || path.length > MAX_STRING_CHARS ||
         typeof op !== 'string' || !OPERATIONS.has(op)) throw new Error('invalid_stream_delta');
-    if (!this.channels.has(channel) && this.channels.size >= MAX_CHANNELS) throw new Error('stream_channel_limit');
     const header = { channel, path, op };
-    const result = this.apply(this.channels.get(channel), header, item.v, { operations: 0 });
-    if ((JSON.stringify(result)?.length ?? 0) > 64 * 1024) throw new Error('stream_metadata_limit');
+    // The header itself is valid, so later events may inherit it even if this one is skipped.
     this.previous = header;
+    if (!this.channels.has(channel) && this.channels.size >= MAX_CHANNELS) {
+      // Tool-heavy answers open far more than MAX_CHANNELS messages. Forget the least recently
+      // used one rather than ignore new ones: the final assistant message usually comes last.
+      this.channels.delete(this.channels.keys().next().value!);
+      this.skip('stream_channel_evicted');
+    }
+    let result: unknown;
+    try {
+      result = this.apply(this.channels.get(channel), header, item.v, { operations: 0 });
+      if ((JSON.stringify(result)?.length ?? 0) > 64 * 1024) throw new Error('stream_metadata_limit');
+    } catch (error) {
+      // apply() edits the channel in place; a half-applied patch must not stay as evidence.
+      this.channels.delete(channel);
+      throw error;
+    }
+    this.channels.delete(channel); // re-insert to keep Map order least-recently-used first
     this.channels.set(channel, result);
     return result;
   }

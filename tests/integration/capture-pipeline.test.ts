@@ -13,7 +13,7 @@ const handoff = readFileSync(new URL('../fixtures/handoff-response.sse', import.
 const webSocketFrame = readFileSync(new URL('../fixtures/websocket-route-frame.json', import.meta.url), 'utf8');
 
 describe('request-to-route evidence pipeline', () => {
-  it('reports a route-field conflict when explicit live routing differs from the model label', () => {
+  it('reports rerouting when explicit live routing differs from the request while the label keeps it', () => {
     const fields = mergeRouteFields(parseConversationRequest(request), parseSseResponse(abnormal));
     const turn = createTurn({
       captureId: 'integration-mismatch', source: 'page_fetch', captureMode: 'live', phase: 'completed',
@@ -22,10 +22,10 @@ describe('request-to-route evidence pipeline', () => {
     });
     expect(turn).toMatchObject({
       requestedModel: 'gpt-5-6-pro',
-      routeModel: null,
-      routeModelSources: ['resolved_model_slug', 'server_ste_metadata.model_slug', 'assistant.metadata.model_slug'],
+      routeModel: 'gpt-5-5-mini',
+      routeModelSources: ['resolved_model_slug', 'server_ste_metadata.model_slug'],
       modelLabel: 'gpt-5-6-pro',
-      verdict: 'conflict',
+      verdict: 'mismatch',
       captureMode: 'live'
     });
     expect(JSON.stringify(turn)).not.toMatch(/SECRET_PROMPT|SECRET_ANSWER|confidence/i);
@@ -65,8 +65,8 @@ describe('request-to-route evidence pipeline', () => {
     expect(turns).toHaveLength(1);
     expect(turns[0]).toMatchObject({
       requestedModel: 'gpt-5-6-pro',
-      routeModel: null,
-      verdict: 'conflict',
+      routeModel: 'gpt-5-5-mini',
+      verdict: 'mismatch',
       phase: 'completed',
       sources: ['page_fetch', 'page_websocket'],
       durationMs: 5000
@@ -83,11 +83,35 @@ describe('request-to-route evidence pipeline', () => {
     });
     expect(turn).toMatchObject({
       requestedModel: null,
-      routeModel: null,
-      routeModelSources: ['resolved_model_slug', 'assistant.metadata.model_slug'],
+      routeModel: 'gpt-5-5-mini',
+      routeModelSources: ['resolved_model_slug'],
       modelLabel: 'gpt-5-6-pro',
-      verdict: 'conflict',
+      // The saved resolved_model_slug differs from the label, which keeps the chosen model.
+      verdict: 'mismatch',
       captureMode: 'reload'
     });
+  });
+});
+
+describe('2026-12-03 stream shape without resolved_model_slug', () => {
+  const pro = readFileSync(new URL('../fixtures/live-20261203-pro.sse', import.meta.url), 'utf8');
+  const live = (stream: string) => createTurn({
+    captureId: 'live-20261203', source: 'page_fetch', captureMode: 'live', phase: 'completed',
+    observedAt: '2026-12-03T07:57:07.000Z', ...mergeRouteFields({ requestedModel: 'gpt-6-pro' }, parseSseResponse(stream))
+  });
+
+  it('reports a matching server route as a match, not a downgrade', () => {
+    const turn = live(pro);
+    expect(turn).toMatchObject({
+      verdict: 'normal', routeModel: 'gpt-6-pro', routeModelSources: ['server_ste_metadata.model_slug'],
+      resolvedModelSlug: null, modelLabel: 'gpt-6-pro', requestedModelExperience: 'pro', requestId: 'req-20261203'
+    });
+    expect(JSON.stringify(turn)).not.toMatch(/SECRET_PRO/);
+  });
+
+  it('reports rerouting when the server report names another model while the label keeps the request', () => {
+    const turn = live(pro.replace('{"model_slug":"gpt-6-pro","requested_model_experience":"pro","did_auto_switch',
+      '{"model_slug":"gpt-6-mini","requested_model_experience":"pro","did_auto_switch'));
+    expect(turn).toMatchObject({ verdict: 'mismatch', routeModel: 'gpt-6-mini', modelLabel: 'gpt-6-pro' });
   });
 });

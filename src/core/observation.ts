@@ -1,15 +1,11 @@
+import { asRecord } from './value';
 import { EMPTY_ROUTE_FIELDS, type CaptureMode, type CapturePhase, type CaptureSource, type RouteFields, type RouteObservation } from './types';
 import { redactConversationPathname } from './chatgpt-path';
 import { normalizeUsageQuota } from './usage-quota';
 import { normalizeTaskKind } from './task-kind';
+import { inventoryPathCount, normalizeFieldInventory } from './field-inventory';
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
 
 function boundedString(value: unknown, maxLength = 512): string | null {
   return typeof value === 'string' && value.length > 0 ? value.slice(0, maxLength) : null;
@@ -55,6 +51,7 @@ function routeFields(record: UnknownRecord): RouteFields {
     requestedModel: boundedString(record.requestedModel, 256),
     responseModelSlug: boundedString(record.responseModelSlug, 256),
     defaultModelSlug: boundedString(record.defaultModelSlug, 256),
+    requestedModelExperience: boundedString(record.requestedModelExperience, 64),
     resolvedModelSlug: boundedString(record.resolvedModelSlug, 256),
     serverModelSlug: boundedString(record.serverModelSlug, 256),
     domModelSlug: boundedString(record.domModelSlug, 256),
@@ -105,5 +102,10 @@ export function normalizeObservation(value: unknown): RouteObservation | null {
   if (completedAt) result.completedAt = completedAt;
   const errorCode = boundedString(record.errorCode, 128);
   if (errorCode) result.errorCode = errorCode;
+  const rawFields = normalizeFieldInventory(record.rawFields);
+  if (rawFields && inventoryPathCount(rawFields) > 0) result.rawFields = rawFields;
+  if (Number.isSafeInteger(record.rawFieldCount) && Number(record.rawFieldCount) > 0 && Number(record.rawFieldCount) <= 100_000) {
+    result.rawFieldCount = Number(record.rawFieldCount);
+  }
   return result;
 }

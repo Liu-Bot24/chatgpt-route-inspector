@@ -77,7 +77,7 @@ describe('special task classification', () => {
     const [ordinary] = parseConversationRecord({ current_node: 'a2', messages });
     expect(createTurn({ ...base, ...research, captureMode: 'reload', source: 'conversation_record' }).verdict).toBe('deep_research');
     expect(ordinary?.taskKind).toBeNull();
-    expect(createTurn({ ...base, ...ordinary, captureMode: 'reload', source: 'conversation_record' }).verdict).toBe('suspected_downgrade');
+    expect(createTurn({ ...base, ...ordinary, captureMode: 'reload', source: 'conversation_record' }).verdict).toBe('unknown');
   });
 
   it.each([
@@ -107,8 +107,8 @@ describe('special task classification', () => {
     expect(verdictLabel(turn.verdict, 'en')).toBe(taskKind === 'image_generation' ? 'Image generation' : 'Deep research');
   });
 
-  it('removes only the image exception from the hover hint, in both languages', () => {
-    expect(t('zh', 'notice.hint')).toBe('响应来源字段缺失 resolved_model_slug，根据调研统计，约 80% 可能发生降级。');
-    expect(t('en', 'notice.hint')).not.toMatch(/image|except/i);
+  it('no longer cites the retired missing-resolved_model_slug rule in task copy', () => {
+    expect(t('zh', 'reason.specialTask')).not.toMatch(/resolved_model_slug|降级/);
+    expect(t('en', 'reason.specialTask')).not.toMatch(/resolved_model_slug|downgrade/i);
   });
 });

@@ -46,15 +46,6 @@ async function background() {
   };
 }
 
-it('opens only the fixed public notice URL without forwarding request data', async () => {
-  const b = await background();
-  const response = await b.send({ type: 'route:open-announcement' }, true);
-  expect(response.ok).toBe(true);
-  expect(b.api.tabs.create).toHaveBeenCalledExactlyOnceWith({ url: 'https://rinotice.liu-qi.cn/' });
-  b.api.tabs.create.mockRejectedValueOnce(new Error('Tab unavailable'));
-  expect(await b.send({ type: 'route:open-announcement' }, true)).toMatchObject({ ok: false, error: 'Tab unavailable' });
-});
-
 it.each(['https://example.org/', undefined])('C1: leaving the supported site clears display, not history (%s)', async (url) => {
   const b = await background();
   b.navigate(url);
@@ -266,4 +257,68 @@ it('C1: document retirement survives a storage reload and rejects a delayed same
   const late = await storage.storeCaptureContext(7, { ...b.context, revision: 999 });
   expect(latestInContext(late, 7, 'live')).toBeNull();
   expect(late.turns).toHaveLength(1);
+});
+
+// Seeded historical inputs vary independently of the fake browser's scheduling.
+const historicalCases = (() => {
+  let seed = 0x5eeda17;
+  return Array.from({ length: 8 }, (_, i) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return { i, n: seed, id: 'sample-' + seed.toString(36) };
+  });
+})();
+
+// M32 99c6f24
+it.each(historicalCases)('M32 leaving for an unsupported origin $id retires display and preserves history', async ({ id, n }) => {
+  const bg = await background();
+  bg.navigate('http://127.0.0.1:' + (2000 + n % 40000) + '/' + id);
+  const state = (await bg.send({ type: 'route:get-state', tabId: 7 })).state!;
+  expect(latestInContext(state, 7, 'live')).toBeNull();
+  expect(state.turns).toHaveLength(1);
+});
+
+// M33 6b9e693
+it.each(historicalCases)('M33 a pending offsite destination $id never retires a committed visit', async ({ id, n }) => {
+  const bg = await background();
+  bg.setTab({ id: 7, url: bg.context.pageUrl, pendingUrl: 'http://127.0.0.1:' + (2000 + n % 40000) + '/' + id });
+  const state = (await bg.send({ type: 'route:get-state', tabId: 7 })).state!;
+  expect(state.captureContexts?.[7]?.invalidated).not.toBe(true);
+  bg.navigate(bg.context.pageUrl);
+  expect((await bg.send({ type: 'route:context', context: bg.context }, true)).ok).toBe(true);
+});
+
+// M34 6e0252d
+it.each(historicalCases)('M34 cancelled navigation to $id restores the badge without another state write', async ({ id }) => {
+  const bg = await background();
+  bg.setTab({ id: 7, url: bg.context.pageUrl, pendingUrl: 'https://chatgpt.com/c/' + id });
+  await bg.send({ type: 'route:update-settings', settings: { uiLanguage: 'zh' } });
+  expect(bg.badge()).toBe('');
+  const before = (await bg.send({ type: 'route:get-state' })).state!.revision;
+  bg.setTab({ id: 7, url: bg.context.pageUrl }, false);
+  bg.change({ status: 'complete' });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  expect(bg.badge()).toBe('OK');
+  expect((await bg.send({ type: 'route:get-state' })).state!.revision).toBe(before);
+});
+
+// M60 6b9e693
+it.each(historicalCases)('M60 a delayed offsite read cannot retire a newer document $id', async ({ id, n }) => {
+  const bg = await background();
+  bg.navigate('http://127.0.0.1/' + id, false);
+  let release!: () => void;
+  let entered!: () => void;
+  const queried = new Promise<void>(resolve => { entered = resolve; });
+  bg.api.tabs.get.mockImplementationOnce(() => {
+    entered();
+    return new Promise(resolve => { release = () => resolve({ id: 7 }); });
+  });
+  const earlier = bg.send({ type: 'route:get-state', tabId: 7 });
+  await queried;
+  bg.navigate(bg.context.pageUrl, false);
+  const later = { ...bg.context, id, documentId: 'doc-' + id, documentStartedAt: 2 + n };
+  expect((await bg.send({ type: 'route:context', context: later }, true)).ok).toBe(true);
+  await bg.send({ type: 'route:observation', observation: { ...bg.observation, captureId: id, captureContextId: later.id } }, true);
+  release();
+  const state = (await earlier).state!;
+  expect(latestInContext(state, 7, 'live')?.captureId).toBe(id);
 });

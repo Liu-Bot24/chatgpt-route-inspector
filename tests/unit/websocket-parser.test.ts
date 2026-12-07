@@ -46,7 +46,7 @@ describe('WebSocket route parser', () => {
     const encode = (data: string) => JSON.stringify([{ topic_id: 'topic', payload: { payload: { encoded_item: data } } }]);
     parser.parse(encode('event: delta\ndata: {"v":{"message":{"id":"assistant","author":{"role":"assistant"},"metadata":{"model_slug":"gpt-6-pro"}},"conversation_id":"conv"}}\n\n'));
     expect(parser.parse(encode('event: delta_encoding\ndata: "v2"\n\n'))[0]).toMatchObject({
-      errorCode: 'stream_decode_failed', streamEnded: true, conversationIds: ['conv'], fields: { responseModelSlug: null }
+      errorCode: 'stream_decode_failed:unsupported_delta_encoding', streamEnded: true, conversationIds: ['conv'], fields: { responseModelSlug: null }
     });
   });
 
@@ -90,5 +90,18 @@ describe('WebSocket route parser', () => {
     for (const invalid of ['', 'x'.repeat(513), 123, { id: 'secret' }]) {
       expect(parseWebSocketFrame(encode(invalid))[0]?.topicId).toBeNull();
     }
+  });
+});
+
+describe('WebSocket route parser item callback', () => {
+  it('hands each encoded item to the callback by index without keeping it in evidence', () => {
+    const parser = new WebSocketRouteParser();
+    const seen: Array<[number, string]> = [];
+    const item = 'data: {"type":"server_ste_metadata","metadata":{"model_slug":"gpt-6-pro"}}\n\n';
+    const [evidence] = parser.parse(JSON.stringify([{ topic_id: 't', payload: { payload: { encoded_item: item } } }]),
+      (index, encoded) => seen.push([index, encoded]));
+    expect(seen).toEqual([[0, item]]);
+    expect(evidence?.itemIndex).toBe(0);
+    expect(JSON.stringify(evidence)).not.toContain('server_ste_metadata');
   });
 });

@@ -15,33 +15,6 @@ const mismatch = createTurn({
 });
 
 describe('UI translations', () => {
-  it('provides complete Chinese and English copy for the upgrade announcement', () => {
-    const html = readFileSync(new URL('../../src/ui/announcement/index.html', import.meta.url), 'utf8');
-    const keys = [...html.matchAll(/data-i18n(?:-aria-label|-title)?="([^"]+)"/g)].map((match) => match[1]!);
-    expect(keys.length).toBeGreaterThan(10);
-    for (const key of keys) {
-      expect(TRANSLATION_KEYS).toContain(key);
-      const translatedKey = key as (typeof TRANSLATION_KEYS)[number];
-      expect(t('zh', translatedKey)).not.toBe(key);
-      expect(t('en', translatedKey)).not.toBe(key);
-      expect(t('en', translatedKey)).not.toMatch(/[\u4e00-\u9fff]/);
-    }
-    expect(t('zh', 'notice.badge')).toBe('版本公告');
-    expect(t('zh', 'notice.pollBefore')).toBe('根据此前');
-    expect(t('zh', 'notice.subtitle')).toBe('1.0.9 · 版本公告');
-    expect(t('zh', 'notice.release109')).toContain('新建会话');
-    expect(t('zh', 'notice.pollLink')).toBe('投票');
-    expect(t('zh', 'notice.pollResult')).toContain('约 80% 未降级');
-    expect(t('zh', 'notice.pollResult')).toContain('约 80% 发生了降级');
-    expect(t('en', 'notice.pollResult')).toContain('about 80% reported no downgrade');
-    expect(t('zh', 'notice.suspectAfter')).toContain('疑似降级');
-    expect(t('zh', 'notice.suspectEnding')).toBe('提醒。');
-    expect(t('zh', 'notice.imageLead')).toBe('单纯');
-    expect(t('zh', 'notice.imageAfter')).toContain('请自行辨别');
-    expect(t('zh', 'notice.release108')).toBe('新增“疑似降级”标记。');
-    expect(t('zh', 'notice.scopeCopy')).toContain('Codex');
-  });
-
   it('renders auto reasoning as its own bilingual status and reason', () => {
     for (const model of ['gpt-5-6-auto-thinking', 'gpt-5-5-auto-thinking']) {
       const automatic = createTurn({
@@ -69,23 +42,38 @@ describe('UI translations', () => {
   });
   it('renders the same route result in Chinese and English without changing the underlying verdict', () => {
     expect(mismatch.verdict).toBe('mismatch');
-    expect(turnResultLabel(mismatch, 'zh')).toBe('路由错配');
-    expect(turnResultLabel(mismatch, 'en')).toBe('Route mismatch');
+    expect(turnResultLabel(mismatch, 'zh')).toBe('检测到改派');
+    expect(turnResultLabel(mismatch, 'en')).toBe('Rerouted');
     expect(captureModeLabel('reload', 'zh')).toBe('会话重载');
     expect(captureModeLabel('reload', 'en')).toBe('Reload session');
   });
 
-  it('renders the limited-sample warning in both languages', () => {
-    const suspected = createTurn({
-      captureId: 'suspected', source: 'page_fetch', captureMode: 'live', phase: 'completed',
-      observedAt: '2026-09-25T00:00:00.000Z', requestedModel: 'gpt-5-6-pro',
-      serverModelSlug: 'gpt-5-6-pro'
+  it('reports a matching server_ste route without resolved_model_slug as no reroute field, with the budget caveat', () => {
+    const matched = createTurn({
+      captureId: 'matched', source: 'page_fetch', captureMode: 'live', phase: 'completed',
+      observedAt: '2026-12-03T00:00:00.000Z', requestedModel: 'gpt-6-pro',
+      serverModelSlug: 'gpt-6-pro', responseModelSlug: 'gpt-6-pro'
     });
-    expect(suspected.verdict).toBe('suspected_downgrade');
-    expect(turnResultLabel(suspected, 'zh')).toBe('疑似降级');
-    expect(turnResultLabel(suspected, 'en')).toBe('Possible downgrade');
-    expect(assessmentReasons(suspected, 'zh').join('\n')).toContain('单纯图片生成例外');
-    expect(assessmentReasons(suspected, 'en').join('\n')).toContain('image-only generation is an exception');
+    expect(matched.verdict).toBe('normal');
+    expect(turnResultLabel(matched, 'zh')).toBe('未发现改派字段');
+    expect(turnResultLabel(matched, 'en')).toBe('No reroute field');
+    expect(assessmentReasons(matched, 'zh').join('\n')).toContain('实时流没有改派字段');
+    // A match decided by resolved_model_slug keeps the server-match wording.
+    const resolved = createTurn({ captureId: 'resolved', source: 'page_fetch', captureMode: 'live', phase: 'completed',
+      observedAt: '2026-12-03T00:00:00.000Z', requestedModel: 'gpt-5-6-pro', resolvedModelSlug: 'gpt-5-6-pro' });
+    expect(turnResultLabel(resolved, 'zh')).toBe('服务器报告一致');
+    expect(assessmentReasons(matched, 'zh').join('\n')).toContain('不证明推理预算未变');
+    expect(assessmentReasons(matched, 'en').join('\n')).toContain('does not prove the reasoning budget');
+    expect(JSON.stringify(assessmentReasons(matched, 'zh'))).not.toMatch(/80%|降级/);
+  });
+
+  it('separates waiting for the server report from a finished turn that never got one', () => {
+    const common = { captureId: 'label', observedAt: '2026-12-03T00:00:00.000Z', responseModelSlug: 'gpt-6-pro' };
+    const labelOnly = { ...common, source: 'page_fetch' as const, captureMode: 'live' as const, requestedModel: 'gpt-6-pro' };
+    expect(turnResultLabel(createTurn({ ...labelOnly, phase: 'responding' }), 'zh')).toBe('等待服务器报告');
+    expect(turnResultLabel(createTurn({ ...labelOnly, phase: 'completed' }), 'zh')).toBe('未取得服务器报告');
+    expect(turnResultLabel(createTurn({ ...common, source: 'conversation_record', captureMode: 'reload',
+      phase: 'completed' }), 'zh')).toBe('未保存改派字段');
   });
 
   it('renders the Work-mode inconclusive status and reason in both languages', () => {
@@ -101,9 +89,9 @@ describe('UI translations', () => {
     const chinese = assessmentReasons(mismatch, 'zh').join('\n');
     const english = assessmentReasons(mismatch, 'en').join('\n');
     expect(chinese).toContain('请求模型：gpt-5-6-pro');
-    expect(chinese).toContain('请求模型与响应路由模型不一致');
+    expect(chinese).toContain('服务器报告的模型与请求模型不同');
     expect(english).toContain('Requested model: gpt-5-6-pro');
-    expect(english).toContain('Requested model and response route do not match');
+    expect(english).toContain('The model the server reported differs from the requested model');
     expect(english).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
@@ -120,12 +108,14 @@ describe('UI translations', () => {
       'result.waitingReload',
       'result.capturing',
       'result.normal',
+      'result.noRerouteField',
       'result.autoReasoning',
-      'result.suspectedDowngrade',
       'result.mismatchDetected',
       'result.actualRouteConflict',
       'result.routeRead',
-      'result.labelOnly',
+      'result.awaitingServer',
+      'result.serverMissing',
+      'result.reloadLabelOnly',
       'result.routeMissing'
     ] as const;
     const labels = statusKeys.map((key) => t('en', key));
@@ -133,18 +123,20 @@ describe('UI translations', () => {
       'Awaiting answer',
       'Awaiting reload',
       'Capturing',
-      'Route normal',
+      'Server matches',
+      'No reroute field',
       'Auto reasoning',
-      'Possible downgrade',
-      'Route mismatch',
+      'Rerouted',
       'Route conflict',
       'Route captured',
-      'Label only',
+      'Awaiting server',
+      'No server report',
+      'Field not saved',
       'Route missing'
     ]);
     expect(Math.max(...labels.map((label) => label.length))).toBeLessThanOrEqual(18);
     expect(t('en', 'overlay.liveHint')).toBe('Send a message to capture its route.');
-    expect(t('en', 'overlay.reloadHint')).toBe('Reload to read the response route.');
+    expect(t('en', 'overlay.reloadHint')).toBe('Uses the saved reroute field; else a live reroute.');
     expect(t('en', 'pow.inline')).toBe('POW');
   });
 
