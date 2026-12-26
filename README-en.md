@@ -47,6 +47,8 @@ The following example shows a request for `GPT 5.6 Pro` with a response route of
 
 ## Extension changes
 
+These rules cover ordinary chat. For models ending in `-wm`, see [Checking Work answers and Codex requests](#checking-work-answers-and-codex-requests).
+
 - When `resolved_model_slug` is present it decides: the result reads “Server matches” if it equals the chosen model and “Rerouted” if it differs. A difference from the answer label or `server_ste_metadata.model_slug` no longer reads “Route conflict”. On a conversation reload, the chosen model is taken from the answer label.
 - Without `resolved_model_slug`, `server_ste_metadata.model_slug` is used: “Rerouted” if it differs from the requested model; “No reroute field” if it matches, instead of “Route normal”.
 - When the conversation does not save `resolved_model_slug`, a reload reads “Field not saved”. If the same answer was found rerouted when captured live, that live verdict is shown instead, marked live with its capture time.
@@ -121,13 +123,24 @@ Live requests and conversation reloads are captured automatically in parallel. T
 | Display | Meaning |
 |---|---|
 | Requested model | The model sent by the ChatGPT web client for the current message |
-| Response route | The route model reported by the server response |
+| Response route | The server-reported model when available. Check the source, as this may show only the answer label. |
 | Model label | A supplementary model label attached to the answer record |
 | PoW difficulty | The original hexadecimal value and its decimal conversion |
 
 If an item displays `—`, the corresponding information was not available for that turn. The extension does not guess missing results.
 
 For a Chrome DevTools cross-check procedure, see the [Chrome manual verification guide](docs/chrome-manual-verification.md). The guide is written in Chinese.
+
+### Checking Work answers and Codex requests
+
+Check the response source in the live view. If it shows only `assistant.metadata.model_slug`, the extension has a label, even when the two model names match. “Awaiting server” can appear while the answer is streaming. After a WebSocket handoff, a capture with no route evidence shows “Capture timed out” if ten minutes pass without progress or a completion signal for that request.
+
+- For ordinary chat answers with a `-wm` model suffix, “Rerouted” means `resolved_model_slug` identified a different model from the one selected. This says nothing about answer quality or the reasoning budget.
+- A completed Work answer without clear evidence of a reroute shows “Cannot determine”. If the saved answer lacks that field, a live reroute can appear only when both conversation and request IDs match. The extension marks it as live and shows the capture time.
+
+For a **Codex request**, use `/status` in the [Codex CLI](https://developers.openai.com/codex/cli/slash-commands/) to check the active model setting. Clients using the [Codex App Server](https://developers.openai.com/codex/app-server/) can also check for a `model/rerouted` notification. Match `threadId` and `turnId` to the turn, then check `fromModel`, `toModel` and `reason`. A missing notification does not rule out a reroute.
+
+This extension does not read Codex sessions. A separate Codex request cannot verify an earlier ChatGPT web answer.
 
 ## Privacy and permissions
 

@@ -47,6 +47,8 @@ ChatGPT Route Inspector 是一款适用于 Chromium 浏览器的 ChatGPT 模型�
 
 ## 扩展调整
 
+以下规则适用于普通聊天。带 `-wm` 后缀的回答请参阅[Work 回答和 Codex 怎么核对](#work-回答和-codex-怎么核对)。
+
 - 有 `resolved_model_slug` 时以它为准：与所选模型相同显示“服务器报告一致”，不同显示“检测到改派”。它与回答标签或 `server_ste_metadata.model_slug` 不同时，不再显示“路由字段冲突”。会话重载时，所选模型取回答标签。
 - 没有 `resolved_model_slug` 时看 `server_ste_metadata.model_slug`：与请求模型不同显示“检测到改派”；相同显示“未发现改派字段”，不再显示“路由正常”。
 - 会话没保存 `resolved_model_slug` 时，重载显示“未保存改派字段”；同一回答当时实时检测到改派的，显示这个实时结论，并标明“实时”和捕获时间。
@@ -121,13 +123,24 @@ npm run build
 | 显示内容 | 含义 |
 |---|---|
 | 请求模型 | ChatGPT 网页端为本轮消息发送的模型 |
-| 响应路由 | 服务器响应中报告的本轮路由模型 |
+| 响应路由 | 优先显示服务器报告的模型，缺少报告时可能只显示回答标签，请核对响应来源 |
 | 模型标签 | 回答记录附带的模型标签，仅作为补充信息 |
 | PoW 难度 | 原始十六进制值及其十进制换算结果 |
 
 如果某项显示为 `—`，表示本轮没有读取到对应信息。扩展不会对缺失结果进行猜测。
 
 如需使用 Chrome DevTools 进行交叉核验，请参阅 [Chrome 手工核验指南](docs/chrome-manual-verification.md)。
+
+### Work 回答和 Codex 怎么核对
+
+在“实时请求”里看“响应来源”。如果只有 `assistant.metadata.model_slug`，即使两边显示同名模型，也只读到了回答标签。页面还在生成时可见“等待服务器报告”。如果网页把响应交给 WebSocket 后连续 10 分钟没有本轮进度，也没收到结束信号，缺少路由信息的记录会显示“捕获超时”。
+
+- 对带 `-wm` 后缀的普通聊天回答，`resolved_model_slug` 明确指向与所选模型不同的模型时，显示“检测到改派”。这表示报告的模型不同，不能据此判断回答质量或推理预算。
+- 缺少明确改派证据时，完成后显示“无法判断”。如果会话没保存该字段，只有会话 ID 和请求 ID 都匹配，才会显示这条回答实时捕获的明确改派，并标明来源和时间。
+
+如果你要核对的是 **Codex 自己的请求**，可在 [Codex CLI](https://developers.openai.com/codex/cli/slash-commands/) 输入 `/status` 查看当前会话的模型设置。使用 [Codex App Server](https://developers.openai.com/codex/app-server/) 的客户端还可以查看 `model/rerouted` 通知，按 `threadId` 和 `turnId` 找到对应轮次，再看原模型 `fromModel`、目标模型 `toModel` 和原因 `reason`。没有收到通知不能证明未发生改派。
+
+扩展不会读取 Codex 会话。另开一次 Codex 请求无法验证先前的网页回答。
 
 ## 隐私与权限
 

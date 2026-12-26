@@ -114,8 +114,12 @@ export function findLiveResult(index: LiveResultIndex, turn: RouteTurn): LiveRou
  * that live capture detected a reroute. Every other case keeps the reload's own result.
  */
 export function linkedLiveResult(turn: RouteTurn | null): LiveRouteResult | null {
-  if (turn?.captureMode !== 'reload' || turn.verdict !== 'unknown') return null;
-  return turn.liveResult?.verdict === 'mismatch' ? turn.liveResult : null;
+  if (turn?.captureMode !== 'reload' || turn.liveResult?.verdict !== 'mismatch') return null;
+  if (turn.requestId !== turn.liveResult.requestId || turn.conversationId !== turn.liveResult.conversationId) return null;
+  if (turn.verdict === 'unknown') return turn.liveResult;
+  if (turn.verdict === 'work_unverifiable' && !turn.resolvedModelSlug &&
+      turn.liveResult.routeModelSources.includes('resolved_model_slug')) return turn.liveResult;
+  return null;
 }
 
 /** Seeds the list from the live records already in history, newest first. */

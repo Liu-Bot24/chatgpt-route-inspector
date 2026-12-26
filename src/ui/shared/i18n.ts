@@ -219,7 +219,7 @@ const zh = {
   'onboarding.privacyTitle': '白名单字段，本地留存',
   'onboarding.privacyCopy': '正文、Cookie、Authorization、JWT、附件、PoW seed 与 proof token 不会写入扩展存储。',
   'onboarding.checkPrivacy': '检查隐私设置',
-  'work.hint': '网页版 Work 模式响应路由仅有单一字段，实际降级情况与 Codex 一致，请按照 Codex 排查。',
+  'work.hint': '本轮 Work 回答的路由信息不足，无法确认是否改派。其他 Codex 请求的记录不能验证这条回答。',
   'reason.requested': '请求模型：{{model}}',
   'reason.routeField': '{{source}}：{{model}}（实际路由字段）',
   'reason.labelField': '{{source}}：{{model}}（模型标签）',
@@ -237,7 +237,7 @@ const zh = {
   'reason.match': '请求模型与服务器报告的模型一致；这不证明推理预算未变',
   'reason.autoReasoning': '响应路由为 {{model}}，标记为自动推理',
   'reason.autoRequested': '请求模型为 auto；已取得响应路由，标记为自动推理',
-  'reason.workUnverifiable': '检测到 -wm Work 模型；网页版 Work 模式不能用该字段判断降级，请按照 Codex 排查。',
+  'reason.workUnverifiable': '本轮 Work 回答缺少足以确认改派的证据。Codex 的路由记录只适用于对应的请求。',
   'reason.mismatch': '服务器报告的模型与请求模型不同'
 } as const;
 
@@ -462,7 +462,7 @@ const en: Record<TranslationKey, string> = {
   'onboarding.privacyTitle': 'Allowlisted fields, local storage',
   'onboarding.privacyCopy': 'Message text, cookies, Authorization headers, JWTs, attachments, PoW seeds, and proof tokens are never written to extension storage.',
   'onboarding.checkPrivacy': 'Review privacy settings',
-  'work.hint': 'Web Work mode exposes only one response-route field. Its actual downgrade behavior follows Codex; please check through Codex.',
+  'work.hint': 'There is too little route evidence to verify a reroute for this Work answer. A separate Codex request cannot verify it.',
   'reason.requested': 'Requested model: {{model}}',
   'reason.routeField': '{{source}}: {{model}} (actual route field)',
   'reason.labelField': '{{source}}: {{model}} (model label)',
@@ -480,7 +480,7 @@ const en: Record<TranslationKey, string> = {
   'reason.match': 'The requested model matches the model the server reported; this does not prove the reasoning budget is unchanged',
   'reason.autoReasoning': 'The response route is {{model}}, labeled as auto reasoning',
   'reason.autoRequested': 'The requested model is auto; a response route was captured, so this is labeled auto reasoning',
-  'reason.workUnverifiable': 'A -wm Work model was detected. The web Work response field cannot determine downgrade status; check through Codex.',
+  'reason.workUnverifiable': 'There is insufficient evidence of a reroute for this Work answer. Codex route reports apply only to the corresponding request.',
   'reason.mismatch': 'The model the server reported differs from the requested model'
 };
 

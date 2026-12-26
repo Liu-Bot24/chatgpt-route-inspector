@@ -322,7 +322,7 @@ function render(): void {
   // A reload linked to its own live record shows the live verdict, marked live in the status, hint and labels:
   // the reload itself did not read those fields.
   const copy = linkedCopy && linked ? { ...linkedCopy, label: t(language, 'live.mismatch') } : ownCopy;
-  const statusMarkup = turn?.verdict === 'work_unverifiable'
+  const statusMarkup = !linked && turn?.verdict === 'work_unverifiable'
     ? workModeHintMarkup(language)
     : `<span class="status">${escapeHtml(copy.label)}</span>`;
   const routeModel = linked ? linked.routeModel ?? '—' : overlayRouteText(turn, language);

@@ -185,7 +185,11 @@ it('M16 completed Work suffixes retain their route evidence in both capture mode
     const model = id + '-wm';
     const obs = { ...observation(id, n), resolvedModelSlug: model };
     if (i % 2) { obs.source = 'conversation_record'; obs.captureMode = 'reload'; }
-    expect(createTurn(obs)).toMatchObject({ verdict: 'work_unverifiable', routeModel: model });
+    // #11: a Work suffix alone must not suppress a different resolved model.
+    expect(createTurn(obs)).toMatchObject({ verdict: 'mismatch', routeModel: model, routeModelSources: ['resolved_model_slug'] });
+    expect(createTurn({ ...obs, requestedModel: model })).toMatchObject({ verdict: 'work_unverifiable', routeModel: model });
+    expect(createTurn({ ...obs, requestedModel: model, resolvedModelSlug: null, responseModelSlug: model }))
+      .toMatchObject({ verdict: 'work_unverifiable', routeModel: model });
   }
 });
 

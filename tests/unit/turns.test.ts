@@ -36,6 +36,32 @@ describe('route turn correlation', () => {
       serverModelSlug: 'gpt-6-astra-wm' }).verdict).toBe('normal');
   });
 
+  it('keeps an explicit Work reroute and its reasons through completion and reload', () => {
+    const model = 'gpt-6.3-astra-wm';
+    const evidence = { ...request, requestedModel: model, responseModelSlug: model, serverModelSlug: model,
+      resolvedModelSlug: 'gpt-6-mini' };
+    const live = createTurn({ ...evidence, phase: 'responding' });
+    expect(live.verdict).toBe('mismatch');
+    const completed = mergeTurn(live, { ...request, requestedModel: model, phase: 'completed' });
+    expect(completed).toMatchObject({ verdict: 'mismatch', routeModel: 'gpt-6-mini',
+      routeModelSources: ['resolved_model_slug'], reasons: live.reasons });
+    const reload = createTurn({ ...evidence, source: 'conversation_record', captureMode: 'reload',
+      phase: 'completed', requestedModel: null });
+    expect(reload.verdict).toBe('mismatch');
+    expect(reload.reasons.join(' ')).toContain('resolved_model_slug');
+    expect(createTurn({ ...evidence, phase: 'completed', taskKind: 'image_generation' }).verdict).toBe('image_generation');
+  });
+
+  it('does not infer a Work reroute from a different assistant label alone', () => {
+    const labels = { ...request, requestedModel: 'gpt-6.3-astra-wm', responseModelSlug: 'gpt-6-mini' };
+    expect(createTurn({ ...labels, phase: 'responding' }).verdict).not.toBe('mismatch');
+    expect(createTurn({ ...labels, phase: 'completed' }).verdict).toBe('work_unverifiable');
+    expect(createTurn({ ...labels, responseModelSlug: labels.requestedModel, serverModelSlug: labels.requestedModel,
+      phase: 'completed' }).verdict).toBe('work_unverifiable');
+    expect(createTurn({ ...labels, resolvedModelSlug: labels.requestedModel, phase: 'completed' }).verdict).toBe('work_unverifiable');
+    expect(createTurn({ ...request, resolvedModelSlug: 'gpt-6.3-astra-wm', phase: 'completed' }).verdict).toBe('mismatch');
+  });
+
   it('never turns a missing resolved_model_slug into a verdict, live or reload', () => {
     const evidence = { ...request, phase: 'completed' as const, serverModelSlug: 'gpt-5-6-pro' };
     expect(createTurn(evidence).verdict).toBe('normal');

@@ -3,6 +3,7 @@ import { inventoryPathCount } from '../core/field-inventory';
 import { displayTabId, supportedPageUrl } from '../core/page-scope';
 import { latestInContext, normalizeCaptureContext } from '../core/capture-context';
 import { stateForTab } from '../core/state';
+import { linkedLiveResult } from '../core/live-results';
 import { normalizeUiLanguage } from '../core/language';
 import { normalizeObservation } from '../core/observation';
 import type { InspectorState, PowObservation, RouteObservation } from '../core/types';
@@ -30,7 +31,7 @@ async function retireOffsiteContext(tabId: number): Promise<InspectorState> {
 async function updateBadge(tabId: number | undefined, state: InspectorState): Promise<void> {
   if (tabId === undefined) return;
   const latest = latestInContext(state, tabId, state.settings.captureMode);
-  const text = !latest || !state.settings.autoCaptureEnabled ? '' : latest.phase === 'failed' ? '?' : latest?.verdict === 'mismatch' || latest?.verdict === 'conflict'
+  const text = !latest || !state.settings.autoCaptureEnabled ? '' : latest.phase === 'failed' ? '?' : latest.verdict === 'mismatch' || latest.verdict === 'conflict' || linkedLiveResult(latest)
     ? '!'
     : latest?.verdict === 'normal'
       ? 'OK'

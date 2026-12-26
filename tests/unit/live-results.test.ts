@@ -68,6 +68,21 @@ describe('live results for reload records', () => {
     expect(linkedLiveResult({ ...linked, verdict: 'normal' })).toBeNull();
   });
 
+  it('links a Work reload only to an explicit reroute of that answer when no resolved model was saved', () => {
+    const model = 'gpt-6.3-astra-wm';
+    const result = liveResultOf(createTurn({ ...base, captureId: 'work', source: 'page_websocket',
+      captureMode: 'live', phase: 'completed', requestedModel: model, resolvedModelSlug: 'gpt-6-mini' }))!;
+    expect(result?.verdict).toBe('mismatch');
+    const work = createTurn({ ...base, captureId: 'work:0', source: 'conversation_record', captureMode: 'reload',
+      phase: 'completed', responseModelSlug: model });
+    const linked = { ...work, liveResult: result };
+    expect(linkedLiveResult(linked)).toEqual(result);
+    expect(linkedLiveResult({ ...linked, requestId: 'another-answer' })).toBeNull();
+    expect(linkedLiveResult({ ...linked, conversationId: 'another-thread' })).toBeNull();
+    expect(linkedLiveResult({ ...linked, resolvedModelSlug: model })).toBeNull();
+    expect(linkedLiveResult({ ...linked, liveResult: { ...result, routeModelSources: ['server_ste_metadata.model_slug'] } })).toBeNull();
+  });
+
   it('survives storage migration and is redacted in exports', () => {
     const linked = { ...reload, liveResult: liveResultOf(live)! };
     expect(migrateStoredTurn(JSON.parse(JSON.stringify(linked)))?.liveResult).toEqual(linked.liveResult);

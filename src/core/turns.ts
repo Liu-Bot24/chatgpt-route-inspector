@@ -40,17 +40,17 @@ function assessTurn(fields: RouteFields, phase: RouteObservation['phase'], captu
   // records, where the assistant metadata label can be the only available field.
   const workModel = [fields.requestedModel, fields.resolvedModelSlug, fields.serverModelSlug,
     fields.responseModelSlug, fields.domModelSlug].some((model) => /-wm$/i.test(model?.trim() ?? ''));
-  if (phase === 'completed' && workModel) {
-    return {
-      ...assessment,
-      verdict: 'work_unverifiable',
-      reasons: ['检测到 -wm Work 模型；网页版 Work 模式的响应字段不足以判断降级，请按 Codex 排查']
-    };
-  }
-  // A missing resolved_model_slug is not a verdict: in 2026-11/12 records it is absent on many
-  // turns whose server route matches the request and present on others, and the earlier rule
-  // rested on a self-reported poll.
-  return assessment;
+  if (!workModel || fields.taskKind) return assessment;
+  // Work labels alone cannot establish a reroute. Keep the full evidence when
+  // resolved_model_slug actually differs, including on a saved answer.
+  const mismatch = assessment.verdict === 'mismatch';
+  if (mismatch && assessment.routeModelSources.includes('resolved_model_slug')) return assessment;
+  if (phase !== 'completed' && !mismatch) return assessment;
+  return {
+    ...assessment,
+    verdict: phase === 'completed' ? 'work_unverifiable' : 'unknown',
+    reasons: ['本轮 Work 响应缺少足以确认模型改派的路由信息']
+  };
 }
 
 export function createTurn(observation: RouteObservation): RouteTurn {

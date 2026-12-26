@@ -443,7 +443,7 @@ test('marks -wm Work responses white and inconclusive in reload and live without
   await expect(trigger).toHaveCSS('color', 'rgb(243, 245, 236)');
   await expect(overlay.locator('#suspect-trigger')).toHaveCount(0);
   await trigger.hover();
-  await expect(overlay.locator('.work-popover')).toContainText('网页版 Work 模式响应路由仅有单一字段，实际降级情况与 Codex 一致，请按照 Codex 排查。');
+  await expect(overlay.locator('.work-popover')).toContainText('本轮 Work 回答的路由信息不足，无法确认是否改派。其他 Codex 请求的记录不能验证这条回答。');
   await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/work-mode-108-reload-zh.png') });
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({}))
     .find((tab) => tab.url?.endsWith('/c/e2e-conversation'))!.id!);
@@ -516,6 +516,56 @@ test('ends a Work label-only WebSocket capture when the message completes withou
     const turn = state.turns[0];
     return [turn.phase, turn.sources, turn.durationMs !== null, turn.resolvedModelSlug];
   }, storageKey)).toEqual(['completed', ['page_fetch', 'page_websocket'], true, null]);
+  await Promise.all([settings.close(), page.close()]);
+});
+
+test('keeps an explicit Work reroute visible on completion and on a label-only reload of that answer', async () => {
+  const settings = await context.newPage();
+  await settings.goto(`chrome-extension://${extensionId}/ui/options/index.html`);
+  await settings.evaluate(async () => {
+    await chrome.runtime.sendMessage({ type: 'route:update-settings', settings: {
+      uiLanguage: 'zh', overlayEnabled: true, overlayMode: 'full', captureMode: 'live'
+    } });
+    await chrome.runtime.sendMessage({ type: 'route:clear' });
+  });
+  const page = await context.newPage();
+  const metadata = { model_slug: 'gpt-6.3-astra-wm', request_id: 'work-reroute' };
+  const message = { id: 'work-answer', author: { role: 'assistant' }, metadata };
+  await page.route('**/backend-api/f/conversation?work=reroute', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'data: ' + JSON.stringify({ message }) + '\n\ndata: ' + JSON.stringify({
+      type: 'server_ste_metadata', metadata: { ...metadata, resolved_model_slug: 'gpt-6-mini' }
+    }) + '\n\ndata: [DONE]\n\n'
+  }));
+  await page.route('**/backend-api/conversations/e2e-conversation?include_has_versions=true&num_turns=100', route => route.fulfill({
+    contentType: 'application/json', body: JSON.stringify({ current_node: message.id, mapping: {
+      [message.id]: { parent: null, message }
+    } })
+  }));
+  await page.goto('http://127.0.0.1:43996/c/e2e-conversation');
+  await page.evaluate(async model => {
+    await window.fetch('/backend-api/f/conversation?work=reroute', {
+      method: 'POST', body: JSON.stringify({ model, conversation_id: 'e2e-conversation' })
+    }).then(response => response.text());
+  }, metadata.model_slug);
+  const overlay = page.locator('#chatgpt-route-inspector-root');
+  await expect.poll(() => worker.evaluate(async key => {
+    const turn = (await chrome.storage.local.get(key))[key].turns[0];
+    return [turn.phase, turn.verdict];
+  }, storageKey)).toEqual(['completed', 'mismatch']);
+  await expect(overlay.locator('.status')).toHaveText('检测到改派');
+  await expect(overlay.locator('.probe')).toContainText('gpt-6-mini');
+  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/work-reroute-live-zh.png') });
+  await settings.evaluate(async () => chrome.runtime.sendMessage({ type: 'route:update-settings', settings: { captureMode: 'reload' } }));
+  await page.evaluate(() => localStorage.setItem('route-fixture-reload', '1'));
+  await page.reload();
+  await expect(overlay.locator('.status')).toHaveText('实时检测到改派');
+  await expect(overlay.locator('.work-trigger')).toHaveCount(0);
+  await expect(overlay.locator('.probe')).toContainText('resolved_model_slug');
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({}))
+    .find(tab => tab.url?.endsWith('/c/e2e-conversation'))!.id!);
+  await expect.poll(() => worker.evaluate(id => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('!');
+  await overlay.locator('.probe').screenshot({ path: path.join(root, 'output/playwright/work-reroute-reload-zh.png') });
   await Promise.all([settings.close(), page.close()]);
 });
 
