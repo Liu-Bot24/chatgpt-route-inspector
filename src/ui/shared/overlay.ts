@@ -39,6 +39,7 @@ export function normalResultKey(routeModelSources: readonly string[]): Translati
 /** Copy for a turn that has no verdict yet; a label alone never reads as a route report. */
 export function unknownResultKey(turn: RouteTurn, mode: CaptureMode = turn.captureMode): TranslationKey {
   if (turn.routeModel && hasServerRoute(turn)) return 'result.routeRead';
+  if (turn.errorCode === 'websocket_timeout') return 'result.captureTimeout';
   if (turn.modelLabel || turn.modelLabelConflict) {
     if (mode === 'reload') return 'result.reloadLabelOnly';
     return turn.phase === 'completed' || turn.phase === 'failed' ? 'result.serverMissing' : 'result.awaitingServer';

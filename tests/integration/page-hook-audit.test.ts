@@ -770,6 +770,76 @@ it('synchronizes a newly assigned SSE conversation ID before conversation-only W
   await vi.waitFor(() => expect(capture.observations.at(-1)?.resolvedModelSlug).toBe('gpt-new'));
 });
 
+const workModel = 'gpt-6.3-astra-wm';
+const workLabel = event({ conversation_id: 'conv', message: { id: 'assistant', author: { role: 'assistant' },
+  metadata: { parent_id: 'input', model_slug: workModel } } });
+const workRequest = { model: workModel, conversation_id: 'conv', messages: [{ id: 'input' }] };
+
+it('ends a label-only handoff on message_stream_complete and still accepts later route evidence', async () => {
+  const { upsertTurn } = await import('../../src/core/turns');
+  const { turnResultLabel } = await import('../../src/ui/shared/client');
+  const capture = await hook(handoff('owned'), '/c/conv');
+  const latest = () => capture.observations.reduce<RouteTurn[]>(upsertTurn, [])[0]!;
+  await capture.request(undefined, workRequest);
+  await settle();
+  const socket = capture.socket();
+  socket.message(ws('owned', workLabel));
+  await settle();
+  expect(latest().sources).toEqual(['page_fetch', 'page_websocket']);
+  expect(turnResultLabel(latest(), 'zh')).toBe('等待服务器报告');
+  const end = event({ type: 'message_stream_complete', conversation_id: 'conv' });
+  socket.message(ws('other', end));
+  socket.message(ws('owned', event({ metadata: { type: 'message_stream_complete' } })));
+  await settle();
+  expect(latest().phase).toBe('responding');
+  socket.message(ws('owned', end));
+  await settle();
+  expect(turnResultLabel(latest(), 'zh')).toBe('无法判断');
+  expect(latest().phase).toBe('completed');
+  expect(latest().durationMs).not.toBeNull();
+  socket.message(ws('owned', event({ resolved_model_slug: 'gpt-6-mini' }) + 'data: [DONE]\n\n'));
+  await settle();
+  expect(latest().resolvedModelSlug).toBe('gpt-6-mini');
+});
+
+it('finishes a handoff even when the model label was in HTTP and only DONE arrives over WebSocket', async () => {
+  const capture = await hook(sse(workLabel + event({ type: 'subscribe_ws_topic', topic_id: 'owned' })), '/c/conv');
+  await capture.request(undefined, workRequest);
+  await settle();
+  expect(capture.observations.at(-1)).toMatchObject({ phase: 'responding', responseModelSlug: workModel });
+  capture.socket().message(ws('owned', 'data: [DONE]\n\n'));
+  await settle();
+  expect(capture.observations.at(-1)?.phase).toBe('completed');
+});
+
+it('ends an idle handoff without a terminal event once, without failing an already completed answer', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const capture = await hook(handoff('first'), '/c/conv');
+  await capture.request(undefined, workRequest);
+  await settle();
+  const socket = capture.socket();
+  socket.message(ws('first', workLabel));
+  await settle();
+  capture.nativeFetch.mockResolvedValueOnce(handoff('second'));
+  await capture.request(undefined, { ...workRequest, messages: [{ id: 'second-input' }] });
+  await settle();
+  socket.message(ws('second', event({ type: 'server_ste_metadata', metadata: { model_slug: workModel } })));
+  await settle();
+  expect(capture.observations.at(-1)?.phase).toBe('completed');
+  const count = capture.observations.length;
+  vi.setSystemTime(Date.now() + 11 * 60_000);
+  capture.prune();
+  capture.prune();
+  expect(capture.observations.slice(count)).toEqual([expect.objectContaining({
+    captureId: capture.observations[0]!.captureId, phase: 'failed', errorCode: 'websocket_timeout'
+  })]);
+  const { upsertTurn } = await import('../../src/core/turns');
+  const { turnResultLabel } = await import('../../src/ui/shared/client');
+  const timedOut = capture.observations.reduce<RouteTurn[]>(upsertTurn, []).find(turn => turn.phase === 'failed')!;
+  expect(turnResultLabel(timedOut, 'zh')).toBe('捕获超时');
+  expect(turnResultLabel(timedOut, 'en')).toBe('Capture timed out');
+});
+
 it('keeps active WebSocket correlations past ten minutes but still expires idle ones', async () => {
   const start = Date.now();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -791,7 +861,10 @@ it('keeps active WebSocket correlations past ten minutes but still expires idle 
   capture.prune();
   socket.message(ws('topic', event({ conversation_id: 'conv', resolved_model_slug: 'expired' })));
   await settle();
-  expect(capture.observations).toHaveLength(count);
+  expect(capture.observations).toHaveLength(count + 1);
+  expect(capture.observations.at(-1)?.errorCode).toBe('websocket_timeout');
+  const { upsertTurn } = await import('../../src/core/turns');
+  expect(capture.observations.reduce<RouteTurn[]>(upsertTurn, [])[0]?.resolvedModelSlug).toBe('gpt-late');
 });
 
 it('retains an open SSE correlation until a late handoff, even without early model metadata', async () => {
@@ -876,7 +949,8 @@ it('does not let unrelated topics keep an idle handoff alive', async () => {
   capture.prune();
   socket.message(ws('owned', event({ resolved_model_slug: 'expired' })));
   await settle();
-  expect(capture.observations).toHaveLength(2);
+  expect(capture.observations).toHaveLength(3);
+  expect(capture.observations.at(-1)?.errorCode).toBe('websocket_timeout');
 });
 
 it.each(['done', 'clear', 'pause'])('retires topic bindings on %s without leaking a late frame into a new turn', async (reason) => {
@@ -890,13 +964,15 @@ it.each(['done', 'clear', 'pause'])('retires topic bindings on %s without leakin
     capture.control({ revision: 2, autoCaptureEnabled: true });
   }
   await settle();
+  if (reason === 'done') expect(capture.observations.at(-1)?.phase).toBe('completed');
+  const expectedCount = reason === 'done' ? 5 : 4;
   capture.nativeFetch.mockResolvedValue(handoff('new-topic'));
   await capture.request(undefined, { model: 'gpt-test', conversation_id: 'conv', messages: [{ id: 'new-input' }] });
-  await vi.waitFor(() => expect(capture.observations).toHaveLength(4));
+  await vi.waitFor(() => expect(capture.observations).toHaveLength(expectedCount));
   const newId = capture.observations.at(-1)?.captureId;
   socket.message(ws('old-topic', event({ conversation_id: 'conv', resolved_model_slug: 'stale' })));
   await settle();
-  expect(capture.observations).toHaveLength(4);
+  expect(capture.observations).toHaveLength(expectedCount);
   socket.message(ws('new-topic', event({ resolved_model_slug: 'fresh' })));
   await vi.waitFor(() => expect(capture.observations.at(-1)?.resolvedModelSlug).toBe('fresh'));
   expect(capture.observations.at(-1)?.captureId).toBe(newId);

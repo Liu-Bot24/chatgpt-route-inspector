@@ -63,7 +63,9 @@ function collectCorrelation(
   const message = asRecord(record.message);
   if (message) pushUnique(result.messageIds, boundedId(message.id));
 
-  if (record.type === 'server_ste_metadata') {
+  // A completed message may have no server metadata. Keep the topic until [DONE]
+  // so later route patches can still update this answer.
+  if (record.type === 'server_ste_metadata' || (depth === 0 && record.type === 'message_stream_complete')) {
     result.terminal = true;
   }
 

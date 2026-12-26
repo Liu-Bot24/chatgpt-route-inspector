@@ -470,6 +470,55 @@ test('marks -wm Work responses white and inconclusive in reload and live without
   await Promise.all([settings.close(), page.close()]);
 });
 
+test('ends a Work label-only WebSocket capture when the message completes without server metadata', async () => {
+  const settings = await context.newPage();
+  await settings.goto(`chrome-extension://${extensionId}/ui/options/index.html`);
+  await settings.evaluate(async () => {
+    await chrome.runtime.sendMessage({ type: 'route:update-settings', settings: {
+      uiLanguage: 'zh', overlayEnabled: true, overlayMode: 'full', captureMode: 'live'
+    } });
+    await chrome.runtime.sendMessage({ type: 'route:clear' });
+  });
+  const page = await context.newPage();
+  await page.route('**/backend-api/f/conversation?work=handoff', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'data: {"type":"subscribe_ws_topic","topic_id":"work-topic"}\n\n'
+  }));
+  await page.routeWebSocket('ws://127.0.0.1:43996/work-ws', socket => {
+    socket.onMessage(command => {
+      const data = command === 'label'
+        ? { message: { id: 'work-answer', author: { role: 'assistant' }, metadata: { model_slug: 'gpt-6.3-astra-wm' } } }
+        : { type: 'message_stream_complete', conversation_id: 'work-thread' };
+      socket.send(JSON.stringify([{ topic_id: 'work-topic', payload: { payload: {
+        encoded_item: 'data: ' + JSON.stringify(data) + '\n\n'
+      } } }]));
+    });
+  });
+  await page.goto('http://127.0.0.1:43996/c/work-thread');
+  await page.evaluate(async () => {
+    await window.fetch('/backend-api/f/conversation?work=handoff', {
+      method: 'POST', body: JSON.stringify({ model: 'gpt-6.3-astra-wm', conversation_id: 'work-thread' })
+    }).then(response => response.text());
+  });
+  const overlay = page.locator('#chatgpt-route-inspector-root');
+  await expect(overlay.locator('.probe')).toContainText('gpt-6.3-astra-wm');
+  const socket = await page.evaluateHandle(async () => {
+    const ws = new WebSocket('ws://127.0.0.1:43996/work-ws');
+    await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }));
+    return ws;
+  });
+  await socket.evaluate(ws => ws.send('label'));
+  await expect(overlay.locator('.status')).toHaveText('等待服务器报告');
+  await socket.evaluate(ws => ws.send('complete'));
+  await expect(overlay.locator('.status')).toHaveText('无法判断');
+  await expect.poll(() => worker.evaluate(async key => {
+    const state = (await chrome.storage.local.get(key))[key];
+    const turn = state.turns[0];
+    return [turn.phase, turn.sources, turn.durationMs !== null, turn.resolvedModelSlug];
+  }, storageKey)).toEqual(['completed', ['page_fetch', 'page_websocket'], true, null]);
+  await Promise.all([settings.close(), page.close()]);
+});
+
 test('keeps live and reload captures distinct and stores no chat text', async () => {
   const languageSetup = await context.newPage();
   await languageSetup.goto(`chrome-extension://${extensionId}/ui/popup/index.html`);

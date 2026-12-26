@@ -212,6 +212,7 @@ interface PendingLiveCapture extends ConversationCorrelation {
   pageUrl: string;
   expiresAt: number;
   httpActive: boolean;
+  terminalSeen: boolean;
   topicIds: Set<string>;
   webSocketFields: RouteFields;
   lastWebSocketSignature: string;
@@ -236,7 +237,18 @@ function inventoryOf(captureId: string): { rawFields: ReturnType<FieldInventory[
 function prunePendingCaptures(timestamp = Date.now()): void {
   for (const [captureId, pending] of pendingLiveCaptures) {
     // An open HTTP response is still active, even while waiting for its first metadata.
-    if (!pending.httpActive && pending.expiresAt <= timestamp) pendingLiveCaptures.delete(captureId);
+    if (pending.httpActive || pending.expiresAt > timestamp) continue;
+    pendingLiveCaptures.delete(captureId);
+    if (pending.terminalSeen) continue;
+    // The handoff expired without a final event. End the capture, not the answer.
+    const observedAt = now();
+    emit({
+      captureId, captureContextId: pending.captureContextId, startedAt: pending.startedAt,
+      pageUrl: pending.pageUrl, conversationId: pending.conversationId,
+      source: 'page_fetch', captureMode: 'live',
+      phase: 'failed', errorCode: 'websocket_timeout', observedAt, completedAt: observedAt,
+      ...inventoryOf(captureId)
+    });
   }
 }
 
@@ -263,6 +275,7 @@ function registerPendingCapture(
     ...correlation,
     expiresAt: Date.now() + PENDING_CAPTURE_TTL_MS,
     httpActive: true,
+    terminalSeen: false,
     topicIds: new Set(),
     webSocketFields: emptyFields,
     lastWebSocketSignature: fieldsSignature(emptyFields)
@@ -381,8 +394,10 @@ function handleWebSocketText(raw: string, parser: WebSocketRouteParser): void {
     }
     pending.webSocketFields = mergeRouteFields(fields, { conversationId: pending.conversationId });
     const signature = fieldsSignature(pending.webSocketFields);
-    const shouldEmit = (hasWebSocketMetadata(pending.webSocketFields) || identityChanged) &&
-      (signature !== pending.lastWebSocketSignature || terminal);
+    // The label can arrive over HTTP and only the completion signal over the socket.
+    pending.terminalSeen ||= terminal;
+    const shouldEmit = terminal || (signature !== pending.lastWebSocketSignature &&
+      (hasWebSocketMetadata(pending.webSocketFields) || identityChanged));
     if (shouldEmit) {
       pending.lastWebSocketSignature = signature;
       const observedAt = now();
