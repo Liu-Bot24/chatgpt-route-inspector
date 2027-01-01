@@ -24,10 +24,10 @@ async function bridge(failInitialState: false | 'throw' | 'reject' | 'missing-ta
   vi.stubGlobal('window', windowMock);
   vi.stubGlobal('location', { origin: 'https://chatgpt.com', pathname: '/c/a' });
   const clicks = new Map<string, () => unknown>();
-  const root = { innerHTML: '', getElementById: (id: string) => ({ addEventListener: (type: string, fn: () => unknown) => {
+  const root = { innerHTML: '', querySelector: () => null, getElementById: (id: string) => ({ addEventListener: (type: string, fn: () => unknown) => {
     if (type === 'click') clicks.set(id, fn);
   } }) };
-  const host = { id: '', isConnected: true, shadowRoot: root, attachShadow: () => root, remove: vi.fn() };
+  const host = { id: '', dataset: {}, isConnected: true, shadowRoot: root, attachShadow: () => root, remove: vi.fn() };
   vi.stubGlobal('document', { documentElement: { append: vi.fn() }, querySelectorAll: () => nodes, createElement: () => host });
   let mutation!: MutationCallback;
   vi.stubGlobal('MutationObserver', class { constructor(callback: MutationCallback) { mutation = callback; } observe() {} });
